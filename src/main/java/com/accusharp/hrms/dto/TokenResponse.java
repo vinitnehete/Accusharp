@@ -1,5 +1,6 @@
 package com.accusharp.hrms.dto;
 
+import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.PrincipalType;
 
 import java.util.Set;
@@ -21,6 +22,11 @@ import java.util.Set;
  * <p>{@code permissions} is everything the session may do - the base role's
  * grants plus any custom roles - so the UI decides what to show from the same
  * answer the API enforces. {@code role} stays the base role alone.
+ *
+ * <p>{@code companyId} and {@code modules} are the company the session belongs
+ * to and the optional services it subscribes to - what the UI needs to fetch the
+ * company's logo, and to offer a custom role only the permissions the company
+ * can use. Both are null for a platform principal, which has no company.
  */
 public record TokenResponse(
         String accessToken,
@@ -30,6 +36,8 @@ public record TokenResponse(
         String username,
         String role,
         boolean mustChangePassword,
-        Set<String> permissions
+        Set<String> permissions,
+        Long companyId,
+        Set<CompanyModule> modules
 ) {
 }

@@ -17,6 +17,14 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long> {
     @Query("select e from Employee e where lower(e.userId) = lower(:userId)")
     Optional<Employee> findByUserId(@Param("userId") String userId);
 
+    /**
+     * {@link #findByUserId} with the company fetched in the same query. For
+     * sign-in and session refresh, which read the company's subscription dates
+     * and services outside any transaction, where a lazy company cannot load.
+     */
+    @Query("select e from Employee e left join fetch e.company where lower(e.userId) = lower(:userId)")
+    Optional<Employee> findWithCompanyByUserId(@Param("userId") String userId);
+
     /** employeeCode is unique per company, not globally - see Employee's uk_employee_company_code. */
     Optional<Employee> findByEmployeeCodeAndCompanyId(String employeeCode, Long companyId);
 

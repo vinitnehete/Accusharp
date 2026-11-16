@@ -1,5 +1,6 @@
 package com.accusharp.hrms.security;
 
+import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.PrincipalType;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
@@ -13,6 +14,10 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Issues and validates short-lived JWT access tokens. Refresh tokens are
@@ -29,6 +34,7 @@ public class JwtService {
     private static final String CLAIM_TYPE = "type";
     private static final String CLAIM_COMPANY_ID = "companyId";
     private static final String CLAIM_ROLE = "role";
+    private static final String CLAIM_MODULES = "modules";
     private static final String AUDIENCE = "accusharp-hrms-api";
 
     // Must match application.properties's jwt.secret fallback exactly. That
@@ -76,6 +82,10 @@ public class JwtService {
         if (principal.getCompanyId() != null) {
             builder.claim(CLAIM_COMPANY_ID, principal.getCompanyId());
         }
+        // Only a company's people are limited by what the company subscribes to.
+        if (principal.getType() == PrincipalType.EMPLOYEE) {
+            builder.claim(CLAIM_MODULES, principal.getModules().stream().map(Enum::name).toList());
+        }
         return builder.signWith(signingKey).compact();
     }
 
@@ -114,6 +124,21 @@ public class JwtService {
 
         String role = claims.get(CLAIM_ROLE, String.class);
         Long companyId = claims.get(CLAIM_COMPANY_ID, Long.class);
-        return UserPrincipal.fromClaims(type, claims.getSubject(), companyId, role);
+        return UserPrincipal.fromClaims(type, claims.getSubject(), companyId, role, modules(claims));
+    }
+
+    /**
+     * The services the token was issued with. A token without the claim - a
+     * platform principal's, or one issued before the claim existed - is limited
+     * by nothing, which is what it could do when it was issued.
+     */
+    private Set<CompanyModule> modules(Claims claims) {
+        List<?> names = claims.get(CLAIM_MODULES, List.class);
+        if (names == null) {
+            return CompanyModule.ALL;
+        }
+        return names.stream()
+                .map(name -> CompanyModule.valueOf(String.valueOf(name)))
+                .collect(Collectors.toCollection(() -> EnumSet.noneOf(CompanyModule.class)));
     }
 }

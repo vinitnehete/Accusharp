@@ -1,5 +1,6 @@
 package com.accusharp.hrms.entity;
 
+import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.EmployeeStatus;
 import com.accusharp.hrms.enums.Gender;
 import com.accusharp.hrms.enums.RecordStatus;
@@ -144,6 +145,16 @@ public class Employee {
      */
     public boolean isCompanyAccount() {
         return role == Role.ADMIN;
+    }
+
+    /**
+     * The optional services this employee's company subscribes to - every one
+     * for an employee with no company, the same "nothing to enforce" reading
+     * {@code TenantContext} gives that edge case. Reads the company, so call it
+     * where the company is loaded.
+     */
+    public Set<CompanyModule> enabledModules() {
+        return company == null ? CompanyModule.ALL : company.getModules();
     }
 
     @Column(name = "joining_date")

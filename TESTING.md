@@ -1,6 +1,15 @@
 # Testing Guide — every URL, header, body and response
 
-Everything you need to run one full payroll cycle in Postman and MySQL.
+Everything you need to run one full payroll cycle in Postman and SQL.
+
+> **Read first (14 November 2026).** This guide was written when the app seeded a
+> demo company (`HR001`, `SUP001`, `EMP001`, `EMP002`) on MySQL. Today the database
+> is PostgreSQL and only `platform_owner` is seeded, so before the steps below:
+> sign in as `platform_owner`, onboard a company, and create those people yourself.
+> Refresh and logout no longer take a JSON body - the refresh token is a cookie.
+> SQL snippets are written for MySQL and may need small changes for PostgreSQL.
+> The flows and figures are otherwise still right. See
+> [SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md) section 9.
 
 The original walkthrough responses were captured from a September 2026
 fixture. Recovery and attendance sections describe the current restored
@@ -28,7 +37,7 @@ and CSV-parser unit tests, full-flow integration tests
 `CompanyOnboardingHttpTest`, `AuditLogHttpTest`, `EmployeeSalaryStructureHttpTest`,
 `EmployeeSalaryRevisionHttpTest`, `RecoveryHttpTest`,
 `AttendanceBulkUploadHttpTest`, `MobileClientContractHttpTest`,
-`CaseVariantUserIdHttpTest`). HTTP tests start the app on a random port, log
+`CaseVariantUserIdHttpTest`, `CompanySubscriptionHttpTest`). HTTP tests start the app on a random port, log
 in over the wire and exercise the API with a real `HttpClient`. These are the
 first checks to
 check if something here stops matching reality; this document is for a
@@ -48,6 +57,13 @@ zero failures, errors or skips. The matching frontend passed **226 tests** in
 30 suites and its production build. These are automated checks against the
 test environment; the existing-database migration was documented, not run
 against a production database.
+
+Verified again on 2026-11-14 with the company subscription work (SECURITY.md
+Phase 21): `./mvnw test` passed all **736 tests** and the frontend passed **259
+tests** in 34 suites and its production build. The new columns and the logo table
+were exercised on H2 in PostgreSQL mode, not on a PostgreSQL server; the
+migration note `docs/migrations/2026-11-13-company-subscription.sql` was not run
+against a real database.
 
 ---
 

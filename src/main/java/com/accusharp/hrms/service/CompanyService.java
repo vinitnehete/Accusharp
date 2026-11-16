@@ -3,9 +3,12 @@ package com.accusharp.hrms.service;
 import com.accusharp.hrms.dto.CompanyRequest;
 import com.accusharp.hrms.entity.Company;
 import com.accusharp.hrms.enums.AuditOutcome;
+import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.RecordStatus;
+import com.accusharp.hrms.exception.BusinessRuleException;
 import com.accusharp.hrms.exception.ConflictException;
 import com.accusharp.hrms.exception.NotFoundException;
+import com.accusharp.hrms.repository.CompanyLogoRepository;
 import com.accusharp.hrms.repository.CompanyRepository;
 import com.accusharp.hrms.repository.EmployeeRepository;
 import com.accusharp.hrms.security.TenantContext;
@@ -13,13 +16,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 public class CompanyService {
 
     private final CompanyRepository companyRepository;
+    private final CompanyLogoRepository companyLogoRepository;
     private final EmployeeRepository employeeRepository;
     private final TenantContext tenantContext;
     private final AuditService auditService;
@@ -41,10 +48,18 @@ public class CompanyService {
                     throw new ConflictException("Another company already uses code " + request.getCompanyCode());
                 });
         RecordStatus previousStatus = company.getStatus();
+        String previousSubscription = describeSubscription(company);
         Company saved = companyRepository.save(apply(company, request));
         if (previousStatus != saved.getStatus()) {
             auditService.record("COMPANY_STATUS_CHANGE", "Company", saved.getCompanyCode(),
                     AuditOutcome.SUCCESS, previousStatus + " -> " + saved.getStatus());
+        }
+        // What a company may use and until when is what it pays for - a change
+        // to either is recorded with who made it, the same as a status change.
+        String subscription = describeSubscription(saved);
+        if (!previousSubscription.equals(subscription)) {
+            auditService.record("COMPANY_SUBSCRIPTION_CHANGE", "Company", saved.getCompanyCode(),
+                    AuditOutcome.SUCCESS, previousSubscription + " -> " + subscription);
         }
         return saved;
     }
@@ -90,7 +105,39 @@ public class CompanyService {
         if (!employeeRepository.findByCompanyId(id).isEmpty()) {
             throw new ConflictException("Company still has employees assigned");
         }
+        companyLogoRepository.deleteById(id);
         companyRepository.delete(company);
+    }
+
+    /**
+     * Sets what a company subscribes to: its optional services and the dates
+     * its people may sign in between. Shared by create, update and onboarding
+     * so both rules are checked in one place - the end date cannot come before
+     * the start date, and a service cannot be chosen without the one it needs.
+     * A null on any of the three is "no limit": every service, or no date on
+     * that side.
+     */
+    public static void applySubscription(Company company, Set<CompanyModule> modules,
+                                         LocalDate start, LocalDate end) {
+        if (start != null && end != null && end.isBefore(start)) {
+            throw new BusinessRuleException("Subscription end date cannot be before its start date");
+        }
+        // Copied into an EnumSet rather than kept as whatever collection the
+        // request was read into, so the services always list in one order.
+        EnumSet<CompanyModule> chosen = null;
+        if (modules != null) {
+            CompanyModule.validate(modules);
+            chosen = EnumSet.noneOf(CompanyModule.class);
+            chosen.addAll(modules);
+        }
+        company.setModules(chosen);
+        company.setSubscriptionStart(start);
+        company.setSubscriptionEnd(end);
+    }
+
+    private static String describeSubscription(Company company) {
+        return "services=" + company.getModules() + " from=" + company.getSubscriptionStart()
+                + " until=" + company.getSubscriptionEnd();
     }
 
     private Company apply(Company company, CompanyRequest request) {
@@ -100,6 +147,8 @@ public class CompanyService {
         company.setPhone(request.getPhone());
         company.setEmail(request.getEmail());
         company.setStatus(request.getStatus());
+        applySubscription(company, request.getModules(), request.getSubscriptionStart(),
+                request.getSubscriptionEnd());
         return company;
     }
 }

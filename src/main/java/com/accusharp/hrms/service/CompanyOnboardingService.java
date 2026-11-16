@@ -27,6 +27,10 @@ import org.springframework.transaction.annotation.Transactional;
  * covers the bootstrap step nothing else can, since a company with no
  * accounts has nobody able to call {@code EMPLOYEE_CREATE}. The admin is a
  * company account, not an employee - see {@link Employee#isCompanyAccount()}.
+ *
+ * <p>What the company subscribes to - its services, its access dates and its
+ * logo - is set in the same transaction, so a refused choice or a file that is
+ * not an image leaves no half-made company behind.
  */
 @Service
 @RequiredArgsConstructor
@@ -36,6 +40,7 @@ public class CompanyOnboardingService {
     private final CompanyRepository companyRepository;
     private final EmployeeRepository employeeRepository;
     private final PlatformUserRepository platformUserRepository;
+    private final CompanyLogoService companyLogoService;
     private final EmployeeMapper employeeMapper;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
@@ -50,14 +55,20 @@ public class CompanyOnboardingService {
             throw new ConflictException("Employee already exists with userId " + request.getAdminUserId());
         }
 
-        Company company = companyRepository.save(Company.builder()
+        Company company = Company.builder()
                 .companyCode(request.getCompanyCode())
                 .companyName(request.getCompanyName())
                 .address(request.getAddress())
                 .phone(request.getPhone())
                 .email(request.getCompanyEmail())
                 .status(RecordStatus.ACTIVE)
-                .build());
+                .build();
+        CompanyService.applySubscription(company, request.getModules(), request.getSubscriptionStart(),
+                request.getSubscriptionEnd());
+        company = companyRepository.save(company);
+        if (request.getLogo() != null) {
+            companyLogoService.store(company.getId(), request.getLogo());
+        }
 
         String temporaryPassword = TemporaryPasswordGenerator.generate();
 

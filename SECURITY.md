@@ -27,6 +27,33 @@ this file, not instead of it - the phase-by-phase sections below are still
 the source of truth for *what exists*; the audit is the record of *what was
 independently checked and what was found wrong*.
 
+## Current state (checked against the code on 14 November 2026)
+
+The rest of this file is a build log, phase by phase. A phase section tells you what
+was true **when that phase was written**; later phases changed some of it. This
+section is the short, current answer. For the whole system in one place see
+[SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md). For what is still wrong see
+[Fable-Finding.md](../Fable-Finding.md).
+
+| Topic | Today |
+|---|---|
+| Database | PostgreSQL. `SPRING_DATASOURCE_URL`, `DB_USERNAME`, `DB_PASSWORD` have no defaults |
+| Secrets | `JWT_SECRET`, `APP_ENCRYPTION_KEY`, `HRMS_SEED_PLATFORM_OWNER_PASSWORD` have no defaults; the app refuses to start on the old placeholder values |
+| Seeded accounts | Only `platform_owner`, with the password from `HRMS_SEED_PLATFORM_OWNER_PASSWORD`. No demo company and no demo employees are created |
+| Access token | JWT, HS256, 15 minutes. Carries user id, principal type, role, company id and the company's services (`modules`) |
+| Refresh token | Opaque, hashed at rest, single use. Travels **only** as an httpOnly, Secure, SameSite=Strict cookie on `/api/auth` - never in a request or response body |
+| Login throttle | 15 failed logins per client address in 5 minutes (`LoginRateLimiter`), on top of the per-account lock |
+| Account lock | 5 wrong passwords. HR/ADMIN can unlock an employee (`POST /api/employees/{id}/unlock`) and a password reset also unlocks. There is no unlock for a platform user or for the company admin (Fable-Finding S-01) |
+| Passwords | BCrypt; new passwords 12-72 characters with a letter and a digit, not containing the user id. Every new account gets a one-time temporary password and `mustChangePassword=true` (the flag is not enforced by the server - Fable-Finding S-07) |
+| Permissions | 57 codes in `PermissionCode`. Fixed-role grants are held in memory; custom-role grants are read from the database on each check |
+| Data scope | `SCOPE_DIRECT_REPORTS`, `SCOPE_ALL_REPORTS`, `SCOPE_COMPANY` (Phase 16) |
+| Pay visibility | `PAY_READ`, or your own figures |
+| Company admin | One per company, a company account and not an employee (Phase 17) |
+| Subscription | Optional services and access dates per company (Phase 21) |
+| Encryption at rest | Bank account, IFSC, UAN and ESIC numbers, AES-256-GCM |
+
+Statements further down that are no longer true are marked *(out of date)* where they stand.
+
 ## What exists
 
 ### Two principal types
@@ -44,8 +71,8 @@ independently checked and what was found wrong*.
 
 ```
 POST /api/auth/login            { "username": "EMP001", "password": "..." }
-POST /api/auth/refresh          { "refreshToken": "..." }
-POST /api/auth/logout           { "refreshToken": "..." }
+POST /api/auth/refresh          (no body - the refreshToken cookie is the credential)
+POST /api/auth/logout           (no body - reads and clears the same cookie)
 POST /api/auth/change-password  { "currentPassword": "...", "newPassword": "..." }   (needs a bearer token)
 ```
 
@@ -56,9 +83,14 @@ POST /api/auth/change-password  { "currentPassword": "...", "newPassword": "..."
   and rotated on every use (the old one is revoked). See
   `AuthApiHttpTest.refreshRotatesAndOldTokenIsRejected`.
 - **Account lockout**: 5 failed attempts (`security.max-failed-login-attempts`)
-  locks the account. No self-service or admin unlock endpoint yet.
-- **No account enumeration**: an unknown username and a wrong password return
-  the identical `401 Invalid username or password`.
+  locks the account. `POST /api/employees/{id}/unlock` and a password reset both
+  unlock an employee (Phase 9). There is still no unlock for a platform user or
+  for the company admin, and the lock never expires on its own - see
+  [Fable-Finding.md](../Fable-Finding.md) S-01.
+- **Account enumeration**: an unknown username and a wrong password return the
+  identical `401 Invalid username or password`. A **disabled or locked** account
+  answers with its own message before the password is checked, so those can be
+  told apart - Fable-Finding S-11.
 - **Password change revokes all of that principal's refresh tokens.**
 
 ### Authorization: permissions, not hardcoded roles
@@ -69,7 +101,7 @@ Every business endpoint now requires authentication
 fully data-driven:
 
 ```
-Permission        one grantable capability, e.g. EMPLOYEE_CREATE (33 total, see PermissionCode)
+Permission        one grantable capability, e.g. EMPLOYEE_CREATE (57 today, see PermissionCode)
 RolePermission     grants one Permission to one role name within one RoleScope (COMPANY or PLATFORM)
 PermissionSeeder   seeds both tables on every startup, deleting and re-inserting RolePermission
                    so a narrowed grant actually narrows on restart, not just additive changes
@@ -162,16 +194,24 @@ entity/{Employee,PlatformUser,RefreshToken,Permission,RolePermission}
 
 | Variable | Purpose | Default (dev only) |
 |---|---|---|
-| `DB_USERNAME` / `DB_PASSWORD` | MySQL credentials | `root` / `root` |
-| `JWT_SECRET` | HMAC signing key for access tokens, >= 256 bits | a fixed placeholder - **override this outside local dev, it is committed and public** |
+| `SPRING_DATASOURCE_URL` | PostgreSQL JDBC URL | none - required |
+| `DB_USERNAME` / `DB_PASSWORD` | PostgreSQL credentials | none - required |
+| `JWT_SECRET` | HMAC signing key for access tokens, >= 256 bits | none - required |
+| `APP_ENCRYPTION_KEY` | AES-256 key for bank/UAN/ESIC fields, base64 of 32 bytes | none - required (the `h2` profile has a fixed dev key) |
+| `HRMS_SEED_PLATFORM_OWNER_PASSWORD` | Password of the `platform_owner` created on an empty database | none - required while seeding is on |
+| `APP_TRUSTED_PROXIES` | Proxy addresses whose `X-Forwarded-For` is believed | none - set it, or set it empty on purpose |
+| `APP_AUTH_COOKIE_SECURE` | `Secure` flag on the refresh cookie | `true` |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API | `http://localhost:3000,http://localhost:8081,http://localhost:19006` |
 
-### Seeded credentials (demo data only)
+### Seeded credentials
 
-When `hrms.seed.enabled=true` (the default), every seeded employee
-(`HR001`, `SUP001`, `EMP001`, `EMP002`) and a platform account
-(`platform_owner`) get the password **`Accusharp@123`**. Disable seeding
-(`hrms.seed.enabled=false`) before loading real data - see README §14.
+When `hrms.seed.enabled=true` (the default) and the database is empty, the app
+creates one account: `platform_owner`, with the password given in
+`HRMS_SEED_PLATFORM_OWNER_PASSWORD`. Nothing else can sign in until that account
+onboards a company. The demo employees (`HR001`, `SUP001`, `EMP001`, `EMP002`)
+and their shared password, which older versions created, are gone; that old
+password is in Git history and must never be used anywhere. Set
+`hrms.seed.enabled=false` once the environment is provisioned - see README §14.
 
 ## Multi-tenant isolation (Phase 3)
 
@@ -1257,9 +1297,132 @@ match `scopeRef` against the stored id with a case-sensitive `equals`, so a rule
 as `dir001` does not apply to `DIR001`. That is a correctness gap, not an access one:
 it can only make a rule not apply. Roster self-assignment is unchanged, as before.
 
+## What a company subscribes to: services, access dates and its logo (Phase 21)
+
+The product is sold by subscription, and not every client buys all of it. Three
+things are now set by the platform owner when a company is created, and can be
+changed by the platform owner afterwards. All three are optional, and a company
+that has none of them - every company that existed before this phase - behaves
+exactly as it did: every service, no end date, no logo.
+
+### Services
+
+`CompanyModule` lists the services that can be switched off. A service is a set
+of permission codes and nothing else:
+
+| Service | Permissions it carries |
+|---|---|
+| `ATTENDANCE_AUTOMATION` - attendance generated from biometric punches | `SHIFT_MANAGE`, `SHIFT_SCHEDULE_MANAGE`, `ATTENDANCE_GENERATE`, `ATTENDANCE_RULE_READ/MANAGE`, `ATTENDANCE_POLICY_READ/MANAGE` |
+| `CONTRACTORS` - labour contractors and their workforce | `CONTRACTOR_READ`, `CONTRACTOR_MANAGE` |
+
+Everything else is the base product every company has: employees, masters,
+leave, salary rules, payroll, salary slips, loans, reports - and attendance kept
+by hand (`ATTENDANCE_READ`, `ATTENDANCE_CORRECT` with the bulk upload,
+`ATTENDANCE_UNLOCK`), which is what payroll is paid from when nothing is
+generated from punches. `CONTRACTORS` cannot be chosen without
+`ATTENDANCE_AUTOMATION`: a contractor's worker has only a roster and generated
+attendance, so the first is of no use without the second (400).
+
+**One choke point.** `AuthorizationService` asks, before anything else, whether
+the permission belongs to a service the company holds - in `can` (every
+`@PreAuthorize`), in `effectivePermissions` (what login and refresh hand the UI)
+and in `employeeCan` (the service-layer checks). So a service that is switched
+off is off for the API (403), for the UI (its screens are drawn from the
+session's permissions, so they are not offered) and for a custom role (a grant
+of such a permission does nothing). No controller and no calculation was
+changed, and no data is touched: switching a service back on brings everything
+back.
+
+**No database read per request.** The services travel in the access token (the
+`modules` claim) next to the role, and `UserPrincipal` carries them. A change by
+the platform owner therefore reaches a running session at its next token
+refresh, within 15 minutes - the same delay a changed role already has. A token
+without the claim (a platform principal's, or one issued before this phase) is
+limited by nothing. For a permission of the base product - nearly all of them -
+the company is not read at all, so every existing path is unchanged.
+
+**Storage.** `company.modules` is one text column, `ATTENDANCE_AUTOMATION,CONTRACTORS`.
+Null means nobody made a choice and reads as every service; an empty string is a
+choice - the base product only. `Company.getModules()` resolves the null, so no
+caller has to.
+
+### Access dates
+
+`company.subscription_start` and `subscription_end` are the first and last day
+the company's people may sign in, both inclusive. Null on either side is no
+limit on that side. The end date cannot be before the start date (400).
+
+They are checked in `AuthService`, where a session is issued (login) and where
+it is renewed (refresh) - not on every request, which would cost a database read
+each time. A subscription that runs out therefore ends every running session at
+its next refresh, within one access-token lifetime.
+
+- The answer is **403 with a message** ("Your company's subscription ended on
+  12 Nov 2026..."), not the 401 of a failed sign-in. The credentials were right,
+  so the attempt does not count toward the login throttle or the account lockout.
+- It is checked **after the password**, never before it: a wrong password on an
+  expired company is the ordinary "Invalid username or password", so nobody
+  learns a company's subscription state without holding one of its accounts.
+- "Today" is the server's date (`LocalDate.now()`), like every other date in
+  this application. On a server running in UTC, a day ends at 05:30 IST.
+- A platform principal has no company and is never cut off.
+- Every change to a company's services or dates is audited as
+  `COMPANY_SUBSCRIPTION_CHANGE`, with the before and the after.
+- `PUT /api/companies/{id}` replaces the whole record, as it always has. A body
+  that leaves the services or the dates out therefore sets them back to "no
+  limit" - the Companies screen always sends them; a hand-written request must too.
+
+### Logo
+
+`company_logo` is its own table, keyed by the company's id, so the company row -
+read with almost every employee - never carries a picture. One logo per company;
+storing another replaces it; deleting the company deletes it.
+
+- `GET /api/companies/{id}/logo` (`COMPANY_READ`) - the company's own people, or
+  the platform owner. Another company's id is a 404, the same rule as the
+  company record. No logo is a 204, not an error.
+- `PUT` and `DELETE /api/companies/{id}/logo` (`COMPANY_UPDATE`) - platform only.
+  A company cannot change its own logo.
+- `POST /api/companies/onboard` takes an optional `logo` in the same request and
+  the same transaction, so a file that is refused leaves no company behind.
+
+What is accepted: PNG, JPEG, WebP or SVG, up to 512 KB. The type is read from the
+file's own bytes (`LogoFormat`), never from what the uploader says it is.
+
+**An SVG can carry a script, and it is stored as uploaded.** That is safe only
+because of how it is served: as base64 inside a JSON body, which the browser
+draws through an `<img>` - where a script in an SVG never runs. Do not add an
+endpoint that returns it as an `image/svg+xml` document, and do not write it
+into a page's markup; either one would make it executable.
+
+### Tests
+
+`CompanySubscriptionHttpTest` (29, over real HTTP: the dates on login and
+refresh, renewal, each combination of services against the API, a custom role
+that cannot bring a service back, a payroll-only company paying from uploaded
+attendance, the audit trail, a company created on its own obeying the same
+rules, the permission check made inside the services agreeing with the one at
+the door, and the logo's type, size, privacy and lifecycle),
+`CompanyModuleTest` (4) and `LogoFormatTest` (3).
+
+### Known and left alone
+
+- A company marked `INACTIVE` can still sign in. Only the subscription dates cut
+  access off; the status flag is still informational, as it was before this phase.
+- A custom role can still be *given* a permission of a service the company does
+  not hold. The grant does nothing until the service is switched on. The UI does
+  not offer such permissions.
+- The mobile app receives the same 403 and the same narrowed permissions; its
+  screens were not changed.
+
 ## Not yet built (next phases)
 
 - Platform-owner company onboarding flow beyond raw CRUD.
+- Plans, pricing, invoices and reminders before a subscription ends - Phase 21
+  stores the dates and the services and enforces them, nothing more.
+- A monthly attendance summary entered as totals (present days, overtime hours)
+  for a company without automated attendance. Today such a company keeps
+  attendance with the bulk upload and day corrections.
 - **Self-service** account unlock - the admin half exists (Phase 9's
   password reset also clears lockout), but there's no way for a locked-out
   employee to recover *without* an ADMIN/HR acting on their behalf, and no

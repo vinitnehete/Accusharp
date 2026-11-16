@@ -12,6 +12,8 @@ loss of pay, payroll, salary slips, reports and a dashboard.
 | **[Attendance.md](Attendance.md)** | The full attendance engine: rules, punch windows, generation, corrections, locking |
 | **[ARCHITECTURE.md](ARCHITECTURE.md)** | How it is built and why |
 | **[SECURITY.md](SECURITY.md)** | Login, JWT, password hashing, what is and isn't protected yet |
+| **[../SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md)** | The whole system on one page: diagrams, security model, data model, configuration |
+| **[../Fable-Finding.md](../Fable-Finding.md)** | Open security, pay and feature gaps found on 14 November 2026 |
 
 Ready-to-use test assets: a [Postman collection](docs/testing/Accusharp-HRMS.postman_collection.json)
 (71 requests, 10 ordered folders), [punch SQL](docs/testing/device_logs_EMP005_2026-09.sql)
@@ -70,8 +72,19 @@ cd Accusharp && ./mvnw spring-boot:run
 
 Good for trying things out. Everything is wiped on restart.
 
+`./mvnw spring-boot:run -Dspring-boot.run.profiles=h2` does **not** work: the build
+keeps H2 out of the packaged jar and the same exclusion applies to `spring-boot:run`
+("Cannot load driver class org.h2.Driver"). Run from the compiled classes instead:
+
 ```bash
-cd Accusharp && ./mvnw spring-boot:run -Dspring-boot.run.profiles=h2
+cd Accusharp
+./mvnw -q -DskipTests compile dependency:build-classpath \
+  -Dmdep.outputFile=cp.txt -Dmdep.includeScope=runtime
+JWT_SECRET="$(openssl rand -hex 32)" \
+HRMS_SEED_PLATFORM_OWNER_PASSWORD='choose-a-strong-initial-password' \
+APP_TRUSTED_PROXIES= \
+java -cp "target/classes:$(cat cp.txt)" com.accusharp.hrms.HrmsApplication \
+  --spring.profiles.active=h2
 ```
 
 > The SQL files under `docs/migrations/` describe legacy MySQL upgrades and
@@ -93,13 +106,15 @@ On an **empty** database the app creates:
 | Shifts | `MORNING` 06:00-19:00, `GENERAL` 09:00-19:00, `EVENING` 14:00-23:00, `NIGHT` 18:00-08:00 - all with `workingHours` 8, `breakMinutes` 0, `graceMinutes` 120, `overtimeWindowMinutes` 240 |
 | Categories | `WORKER`, `STAFF`, `SUPERVISOR`, `MANAGER`, `DIRECTOR` - shared defaults; add more via `/api/categories` |
 | Salary rule | Basic 50%, HRA 40%, Conveyance 10%, Education 10%, PF 12%, ESIC 0.75% |
-| Demo org | Company `ACC`, departments `PROD`/`ADMIN`, and 4 employees |
+| Permissions | All 57 permission codes and the grants of the fixed roles (re-seeded at every start) |
+| Platform account | `platform_owner`, with the password from `HRMS_SEED_PLATFORM_OWNER_PASSWORD` |
 
-Demo employees: `HR001` (Meera Joshi, HR), `SUP001` (Rakesh Patil, supervisor,
-reports to HR001), `EMP001` (Sunil Kadam, permanent), `EMP002` (Anita Shinde,
-day-wise). Both employees report to `SUP001`.
+No company and no employees are seeded. Sign in as `platform_owner`, create the
+first company with `POST /api/companies/onboard` (section 3), and sign in as the
+admin it returns. The ids `HR001`, `SUP001`, `EMP001` and `EMP002` used in the
+examples below are names you create yourself - older versions seeded them.
 
-Turn seeding off with `hrms.seed.enabled=false` before loading real data.
+Turn seeding off with `hrms.seed.enabled=false` once the environment is set up.
 
 ---
 
@@ -156,6 +171,30 @@ curl -X PUT http://localhost:8080/api/salary-rules -H 'Content-Type: application
 ```bash
 curl -X POST http://localhost:8080/api/companies -H 'Content-Type: application/json' -d '{"companyCode":"ACC","companyName":"Accusharp Industries","address":"Pune, Maharashtra","phone":"020-00000000","email":"hr@accusharp.example","status":"ACTIVE"}'
 ```
+
+A company and its admin account are normally created together, by the platform
+owner, with `POST /api/companies/onboard`. That request - and `PUT /api/companies/{id}`
+later - can also say what the company subscribes to. Every one of these is
+optional; left out, the company has every service, no end date and no logo:
+
+```bash
+curl -X POST http://localhost:8080/api/companies/onboard -H 'Content-Type: application/json' -d '{"companyCode":"ACC","companyName":"Accusharp Industries","adminUserId":"ACC-ADMIN","adminName":"Company Admin","subscriptionStart":"2026-04-01","subscriptionEnd":"2027-03-31","modules":["ATTENDANCE_AUTOMATION"],"logo":"<the image file, base64>"}'
+```
+
+| Field | Meaning |
+|---|---|
+| `subscriptionStart`, `subscriptionEnd` | The first and last day the company's people may sign in, both inclusive. Outside them, sign-in answers 403 with the reason |
+| `modules` | The optional services bought: `ATTENDANCE_AUTOMATION` (attendance generated from biometric punches, with shifts, roster and attendance rules) and `CONTRACTORS` (needs `ATTENDANCE_AUTOMATION`). `[]` is the base product only: payroll, with attendance uploaded or marked by hand |
+| `logo` | The company's own logo - PNG, JPEG, WebP or SVG, up to 512 KB. Change it later with `PUT /api/companies/{id}/logo` (`{"logo":"<base64>"}`), remove it with `DELETE` |
+
+A company without `ATTENDANCE_AUTOMATION` does not generate attendance. It
+declares it - see "Declaring days in bulk" in section 6 - and runs payroll from
+that. The upload skips any day nobody rostered. Permanent staff are put on the
+General shift automatically, so it works for them as it stands; for day-wise,
+contract or intern staff, switch on "Put new employees on the GENERAL shift
+automatically" on their employment type (Rules, then Employment types), or their
+days are skipped as "not rostered". Planning rosters by hand belongs to
+`ATTENDANCE_AUTOMATION`.
 
 ### 3.3 Departments, designations and categories
 
@@ -1312,7 +1351,7 @@ calendar day.
 | Module | Base path |
 |---|---|
 | Auth (login/refresh/logout/change-password) | `/api/auth` - see [SECURITY.md](SECURITY.md) |
-| Companies | `/api/companies` (`POST /onboard` creates the company plus its first admin - see [SECURITY.md](SECURITY.md)) |
+| Companies | `/api/companies` (`POST /onboard` creates the company plus its first admin - see [SECURITY.md](SECURITY.md)); `GET`/`PUT`/`DELETE /{id}/logo` for the company's logo |
 | Departments | `/api/departments` |
 | Designations | `/api/designations` |
 | Categories | `/api/categories` (employee grade - Worker, Supervisor, Manager, Director, ...; company-defined, same pattern as departments/designations) |

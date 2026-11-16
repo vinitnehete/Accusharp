@@ -1,6 +1,9 @@
 # Accusharp HRMS - Architecture & Design
 
 How the system is built and why. For day-to-day operation see [README.md](README.md).
+For the whole system on one page, with diagrams, see
+[SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md); for open gaps see
+[Fable-Finding.md](../Fable-Finding.md).
 For the attendance engine in full - every rule, the punch windows, generation,
 corrections and locking - see **[Attendance.md](Attendance.md)**; this file only
 summarises it.
@@ -74,7 +77,8 @@ The second flow rejoins the first at "Shift scheduling" and leaves it before
 
 | Entity | Table | Notes |
 |---|---|---|
-| `Company` | `company` | The tenant. Every company-scoped entity below resolves back to one, directly or via its owning `Employee` |
+| `Company` | `company` | The tenant. Every company-scoped entity below resolves back to one, directly or via its owning `Employee`. Also holds what the company subscribes to: `modules` (its optional services, null = all) and `subscriptionStart`/`subscriptionEnd` (null = no limit) - see "Security &amp; multi-tenancy" below |
+| `CompanyLogo` | `company_logo` | The company's own logo, keyed by the company's id and kept out of the `company` row so that row stays small. One per company |
 | `Department`, `Designation`, `Category`, `Shift` | `department`, `designation`, `category`, `shift` | One row per company, plus rows with `company = null` - a shared, read-only-to-companies catalog (the seeded defaults). Unique on `(company_id, code)`, not code alone - see [SECURITY.md](SECURITY.md) Phase 6. `Category` is the employee grade (Worker, Supervisor, Manager, Director, ...) - a company may define as many as it needs via `/api/categories`, same as `Department`/`Designation` |
 | `Employee` | `employee` | Business key `userId` (also the device user id); self-referencing `supervisor`; one of two principal types (see Security below). `category`, `gender`, `uanNo`, `esicIpNo`, `bankAccountNo` and `bankIfscNo` are all optional. A non-null `contractor` makes the row a labour contractor's worker rather than the company's own employee - see "Labour contractors" below |
 | `Contractor` | `contractor` | A labour contractor engaged by one company. Unlike the masters above there is no shared `company = null` catalog - a contractor is a commercial relationship, not a reference row. One company routinely engages several |
@@ -306,8 +310,8 @@ Three things about this are load-bearing:
 - **Versions succeed rather than overlap.** There is no `effectiveTo`. A version
   runs until the next version's `effectiveFrom`, which makes overlap
   structurally impossible and lets `uk_policy_rule_effective` actually enforce
-  "two rules of the same type never both apply" - a from/to model could not be
-  enforced by any index MySQL has. Ending a rule appends a disabled version.
+  "two rules of the same type never both apply" - a from/to model cannot be
+  enforced by an ordinary unique index. Ending a rule appends a disabled version.
 
 Resolution is `EMPLOYEE > DESIGNATION > CATEGORY > DEPARTMENT > EMPLOYMENT_TYPE
 > COMPANY > GLOBAL`, most specific winning outright rather than merging. A
@@ -984,6 +988,16 @@ is the summary.
   is refused when they edit their own record or the admin's, and when they run attendance,
   leave decisions or payroll on their own record - the admin does those for them; see
   SECURITY.md Phase 17.
+- **A company uses what it subscribes to, between the dates it paid for** (Phase 21).
+  The platform owner chooses, per company, the optional services
+  (`CompanyModule`: automated attendance, contractors), the first and last day its
+  people may sign in, and its logo. A service is a set of permissions:
+  `AuthorizationService` leaves them out for a company that has not bought it, in
+  the same three methods everything else asks, so the API refuses and the UI does
+  not offer. The services travel in the access token, so there is no database
+  read per request. The dates are checked when a session is issued or refreshed
+  (403 with a message). A company with nothing set has every service and no end
+  date, which is what every company had before. See SECURITY.md Phase 21.
 - **Two principal types.** An `Employee` (a company user - `ADMIN`, `HR`,
   `SUPERVISOR`, or `EMPLOYEE`) or a `PlatformUser` (`PLATFORM_OWNER`/
   `PLATFORM_ADMIN`, not tied to any company). Both authenticate through the
@@ -1086,3 +1100,8 @@ platform-only permission codes are blocked, not "grant nothing beyond what
 you yourself hold"). Also not built: multi-branch support, notification
 and email services generally, effective-dated salary rule versions, soft
 delete, Flyway migrations, Redis caching, and Swagger/OpenAPI documentation.
+
+The audit of 14 November 2026 ([Fable-Finding.md](../Fable-Finding.md)) lists
+these and the other open gaps with severity and proof - in particular the custom-role
+escalation above (S-03 to S-05), the missing `company_id` on the `userId`-keyed
+tables (S-18), and schema management by `ddl-auto=update` (D-03).

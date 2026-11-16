@@ -1,5 +1,11 @@
 # Security Audit — Accusharp HRMS
 
+> **This is the August 2026 audit, kept as a record.** The latest audit is
+> [Fable-Finding.md](../Fable-Finding.md) (14 November 2026). Two statements below
+> are no longer true: refresh-token reuse is not always rejected (two refreshes at
+> the same moment both succeed - Fable-Finding S-09), and "no forced password
+> change" is half done (the flag exists but the server does not enforce it - S-07).
+
 **Update (2026-08-08):** both findings this document left open below were
 closed in Phase 6 - see [SECURITY.md](SECURITY.md#multi-tenant-masters-and-reports-phase-6).
 The rest of this document is kept as-written, an accurate record of the

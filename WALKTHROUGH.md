@@ -7,6 +7,15 @@ mistake.
 **Every number below was produced by actually running these steps** against the
 application, not written from the specification. You can replay them exactly.
 
+> **Read first (14 November 2026).** This guide was written when the app seeded a
+> demo company (`HR001`, `SUP001`, `EMP001`, `EMP002`) on MySQL. Today the database
+> is PostgreSQL and only `platform_owner` is seeded, so before the steps below:
+> sign in as `platform_owner`, onboard a company, and create those people yourself.
+> Refresh and logout no longer take a JSON body - the refresh token is a cookie.
+> SQL snippets are written for MySQL and may need small changes for PostgreSQL.
+> The flows and figures are otherwise still right. See
+> [SYSTEM_OVERVIEW.md](../SYSTEM_OVERVIEW.md) section 9.
+
 Our employee: **Priya Kulkarni**, machine operator, gross ₹26,000/month,
 reporting to supervisor `SUP001`. Month: **September 2026**.
 

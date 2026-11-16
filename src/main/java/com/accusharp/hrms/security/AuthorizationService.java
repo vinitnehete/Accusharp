@@ -1,6 +1,7 @@
 package com.accusharp.hrms.security;
 
 import com.accusharp.hrms.entity.Employee;
+import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.PrincipalType;
 import com.accusharp.hrms.enums.RoleScope;
 import com.accusharp.hrms.repository.EmployeeCustomRoleRepository;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 import java.util.Collections;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 
 /**
  * The single entry point every {@code @PreAuthorize("@authz.can('...')")}
@@ -26,6 +28,12 @@ import java.util.TreeSet;
  * <p>The same two layers answer {@link #effectivePermissions} (what a login
  * hands the UI) and {@link #employeeCan} (a service-layer check about an actor
  * who is not necessarily the caller), so the three can never disagree.
+ *
+ * <p>Above both layers sits what the company subscribes to: a permission that
+ * belongs to an optional service the company has not bought (see
+ * {@link CompanyModule}) is held by nobody in it, whichever layer would grant
+ * it. Asked first in all three methods, so a service switched off is off for
+ * the API, for the UI and for a custom role alike.
  */
 @Component("authz")
 @RequiredArgsConstructor
@@ -37,6 +45,9 @@ public class AuthorizationService {
     public boolean can(String permissionCode) {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication == null || !(authentication.getPrincipal() instanceof UserPrincipal principal)) {
+            return false;
+        }
+        if (!subscribed(permissionCode, principal::getModules)) {
             return false;
         }
         RoleScope scope = principal.getType() == PrincipalType.PLATFORM ? RoleScope.PLATFORM : RoleScope.COMPANY;
@@ -62,6 +73,7 @@ public class AuthorizationService {
         if (principal.getType() == PrincipalType.EMPLOYEE) {
             codes.addAll(employeeCustomRoleRepository.findPermissionCodesForEmployeeUserId(principal.getUsername()));
         }
+        codes.removeIf(code -> !subscribed(code, principal::getModules));
         return Collections.unmodifiableSet(codes);
     }
 
@@ -72,10 +84,23 @@ public class AuthorizationService {
      * context at all.
      */
     public boolean employeeCan(Employee employee, String permissionCode) {
+        if (!subscribed(permissionCode, employee::enabledModules)) {
+            return false;
+        }
         if (permissionRegistry.hasPermission(RoleScope.COMPANY, employee.getRole().name(), permissionCode)) {
             return true;
         }
         return employeeCustomRoleRepository.findPermissionCodesForEmployeeUserId(employee.getUserId())
                 .contains(permissionCode);
+    }
+
+    /**
+     * False only for a permission of an optional service the company has not
+     * bought. The services are asked for lazily: nearly every permission belongs
+     * to the base product, and for those the company is never read at all.
+     */
+    private static boolean subscribed(String permissionCode, Supplier<Set<CompanyModule>> enabledModules) {
+        CompanyModule module = CompanyModule.of(permissionCode);
+        return module == null || enabledModules.get().contains(module);
     }
 }

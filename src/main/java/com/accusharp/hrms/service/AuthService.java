@@ -2,6 +2,7 @@ package com.accusharp.hrms.service;
 
 import com.accusharp.hrms.dto.IssuedTokens;
 import com.accusharp.hrms.dto.TokenResponse;
+import com.accusharp.hrms.entity.Company;
 import com.accusharp.hrms.entity.Employee;
 import com.accusharp.hrms.entity.PlatformUser;
 import com.accusharp.hrms.entity.RefreshToken;
@@ -21,12 +22,16 @@ import com.accusharp.hrms.security.UserPrincipal;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
@@ -58,6 +63,7 @@ public class AuthService {
     private int maxFailedAttempts;
 
     private static final String INVALID_CREDENTIALS = "Invalid username or password";
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH);
 
     /**
      * Deliberately <b>not</b> {@code @Transactional} at this level. A failed
@@ -90,7 +96,7 @@ public class AuthService {
     }
 
     private IssuedTokens dispatchLogin(String username, String rawPassword) {
-        var employee = employeeRepository.findByUserId(username);
+        var employee = employeeRepository.findWithCompanyByUserId(username);
         if (employee.isPresent()) {
             return loginAsEmployee(employee.get(), rawPassword);
         }
@@ -124,6 +130,9 @@ public class AuthService {
             registerFailedAttempt(employee);
             throw new AuthenticationFailedException(INVALID_CREDENTIALS);
         }
+        // After the password, never before it: only somebody who really holds
+        // the account is told how its company's subscription stands.
+        assertSubscriptionCovers(employee);
 
         employee.setFailedLoginAttempts(0);
         employee.setLastLoginAt(Instant.now());
@@ -160,6 +169,36 @@ public class AuthService {
                 "LOGIN", "Account", user.getUsername(), AuditOutcome.SUCCESS, null);
         // PlatformUser has no temporary-password/forced-change concept.
         return issueTokens(principal, false);
+    }
+
+    /**
+     * A company's people may sign in only between its subscription dates, both
+     * inclusive; a date that was never set is no limit on that side. Checked
+     * wherever a session is issued or renewed, so a subscription that runs out
+     * ends every running session at its next refresh - within one access-token
+     * lifetime - without a database read on each request.
+     *
+     * <p>A 403, not the 401 of a failed sign-in: the credentials were right, so
+     * this must not count toward the login throttle, and the message is the one
+     * thing the person can act on.
+     */
+    private void assertSubscriptionCovers(Employee employee) {
+        Company company = employee.getCompany();
+        if (company == null) {
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        LocalDate start = company.getSubscriptionStart();
+        LocalDate end = company.getSubscriptionEnd();
+        if (start != null && today.isBefore(start)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Your company's subscription starts on " + DAY.format(start));
+        }
+        if (end != null && today.isAfter(end)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Your company's subscription ended on " + DAY.format(end)
+                            + ". It must be renewed before you can sign in again");
+        }
     }
 
     private void registerFailedAttempt(Employee employee) {
@@ -205,10 +244,11 @@ public class AuthService {
         UserPrincipal principal;
         switch (consumed.getPrincipalType()) {
             case EMPLOYEE -> {
-                Employee employee = employeeRepository.findByUserId(consumed.getPrincipalId())
+                Employee employee = employeeRepository.findWithCompanyByUserId(consumed.getPrincipalId())
                         .filter(Employee::isAccountEnabled)
                         .filter(e -> !e.isAccountLocked())
                         .orElseThrow(() -> new AuthenticationFailedException("Account is no longer available"));
+                assertSubscriptionCovers(employee);
                 principal = UserPrincipal.fromEmployee(employee);
                 mustChangePassword = employee.isMustChangePassword();
             }
@@ -305,9 +345,12 @@ public class AuthService {
     private IssuedTokens issueTokens(UserPrincipal principal, boolean mustChangePassword) {
         String accessToken = jwtService.generateAccessToken(principal);
         String refreshToken = refreshTokenService.issue(principal.getType(), principal.getUsername());
+        // A platform principal has no company, so no services to report either.
+        boolean ofCompany = principal.getType() == PrincipalType.EMPLOYEE;
         TokenResponse response = new TokenResponse(accessToken, "Bearer",
                 jwtService.getAccessTokenExpirySeconds(), principal.getType(), principal.getUsername(),
-                principal.getRole(), mustChangePassword, authorizationService.effectivePermissions(principal));
+                principal.getRole(), mustChangePassword, authorizationService.effectivePermissions(principal),
+                principal.getCompanyId(), ofCompany ? principal.getModules() : null);
         return new IssuedTokens(response, refreshToken);
     }
 }
