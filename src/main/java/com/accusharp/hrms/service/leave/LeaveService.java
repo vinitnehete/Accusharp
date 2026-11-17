@@ -6,6 +6,7 @@ import com.accusharp.hrms.dto.LeaveRequestPayload;
 import com.accusharp.hrms.dto.LeaveResponse;
 import com.accusharp.hrms.entity.Employee;
 import com.accusharp.hrms.entity.LeaveRequest;
+import com.accusharp.hrms.entity.WorkPolicy;
 import com.accusharp.hrms.enums.AuditOutcome;
 import com.accusharp.hrms.enums.LeaveDuration;
 import com.accusharp.hrms.enums.LeaveOrigin;
@@ -28,8 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.Map;
 
 /**
  * Leave workflow: employee applies, the supervisor endorses, HR approves.
@@ -285,23 +287,32 @@ public class LeaveService {
 
     @Transactional(readOnly = true)
     public List<LeaveResponse> getPendingFor(String supervisorUserId) {
-        return leaveRequestRepository.findAllBySupervisorIdAndStatus(supervisorUserId, LeaveStatus.PENDING)
-                .stream().flatMap(this::toResponseIfAccessible).toList();
+        Map<String, Employee> reachable = employeeService.getReachableByUserId();
+        return toResponses(leaveRequestRepository
+                .findAllBySupervisorIdAndStatus(supervisorUserId, LeaveStatus.PENDING), reachable);
     }
 
     @Transactional(readOnly = true)
     public List<LeaveResponse> getByStatus(LeaveStatus status) {
-        return leaveRequestRepository.findAllByStatus(status).stream()
-                .flatMap(this::toResponseIfAccessible).toList();
+        Map<String, Employee> reachable = employeeService.getReachableByUserId();
+        if (reachable.isEmpty()) {
+            return List.of();
+        }
+        return toResponses(leaveRequestRepository
+                .findAllByUserIdInAndStatusIn(reachable.keySet(), List.of(status)), reachable);
     }
 
     /** Every approved leave overlapping a window - the leave calendar. */
     @Transactional(readOnly = true)
     public List<LeaveResponse> getCalendar(LocalDate fromDate, LocalDate toDate) {
-        return leaveRequestRepository
-                .findAllByStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-                        List.of(LeaveStatus.APPROVED), toDate, fromDate)
-                .stream().flatMap(this::toResponseIfAccessible).toList();
+        Map<String, Employee> reachable = employeeService.getReachableByUserId();
+        if (reachable.isEmpty()) {
+            return List.of();
+        }
+        return toResponses(leaveRequestRepository
+                .findAllByUserIdInAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
+                        List.copyOf(reachable.keySet()), List.of(LeaveStatus.APPROVED), toDate, fromDate),
+                reachable);
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -425,33 +436,49 @@ public class LeaveService {
 
     private LeaveResponse toResponse(LeaveRequest request) {
         Employee employee = employeeService.getEntityByUserId(request.getUserId());
-        // Self-service scoping: reads (getById/getHistory/getPendingFor/getByStatus/
-        // getCalendar) all funnel through here, so one check covers all of them. A
+        // Self-service scoping: the single-request reads (getById, getHistory) and
+        // every write's answer funnel through here, so one check covers them. A
         // no-op for the HR/ADMIN-only decision methods and for supervisorApprove
         // (assertSupervisorOf already enforced the identical rule before mutation).
         employeeService.assertSelfOrManages(request.getUserId());
+        return toResponse(request, employee,
+                workPolicyResolver.leaveApprovalFlow(employee, request.getFromDate()));
+    }
+
+    /**
+     * The list reads. The rows are asked for by the people the caller may see
+     * ({@code EmployeeService#getReachableByUserId}), so another company's leave
+     * is never loaded - and a row whose owner is not among them (a supervisor
+     * named on someone else's request) is left out, not refused.
+     */
+    private List<LeaveResponse> toResponses(List<LeaveRequest> requests, Map<String, Employee> reachable) {
+        List<LeaveRequest> shown = requests.stream()
+                .filter(request -> reachable.containsKey(request.getUserId()))
+                .toList();
+        if (shown.isEmpty()) {
+            return List.of();
+        }
+        // Each company's work policies once, up to the latest leave in the list.
+        // A policy dated after a given leave is ignored when that leave's flow is
+        // resolved, so this gives the same answer as one read per row.
+        LocalDate latest = shown.stream().map(LeaveRequest::getFromDate).max(LocalDate::compareTo).orElseThrow();
+        Map<Long, List<WorkPolicy>> policiesByCompany = new HashMap<>();
+        return shown.stream().map(request -> {
+            Employee employee = reachable.get(request.getUserId());
+            Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
+            List<WorkPolicy> policies = policiesByCompany.computeIfAbsent(companyId,
+                    id -> workPolicyResolver.loadCompanyPolicies(id, latest));
+            return toResponse(request, employee,
+                    workPolicyResolver.leaveApprovalFlow(policies, employee, request.getFromDate()));
+        }).toList();
+    }
+
+    private LeaveResponse toResponse(LeaveRequest request, Employee employee, LeaveApprovalFlow flow) {
         return new LeaveResponse(request.getId(), request.getUserId(), employee.getEmployeeName(),
                 request.getLeaveType(), request.getFromDate(), request.getToDate(), request.getDuration(),
                 request.getTotalDays(), request.getReason(), request.getStatus(), request.getOrigin(),
                 request.getSupervisorId(), request.getApproverId(), request.getApprovalComments(),
                 request.getAppliedAt(), request.getDecidedAt(),
-                workPolicyResolver.leaveApprovalFlow(employee, request.getFromDate()));
-    }
-
-    /**
-     * Used only by list-returning queries that have no company filter of
-     * their own ({@code findAllByStatus} and friends can span every
-     * company). {@code toResponse} resolves the owning employee through the
-     * tenant-checked {@code EmployeeService.getEntityByUserId} - without
-     * this wrapper, a single other-company row mixed into the result would
-     * throw and take the <em>whole</em> list down with it instead of simply
-     * being excluded, which is not "isolated," it is "broken."
-     */
-    private Stream<LeaveResponse> toResponseIfAccessible(LeaveRequest request) {
-        try {
-            return Stream.of(toResponse(request));
-        } catch (NotFoundException notAccessible) {
-            return Stream.empty();
-        }
+                flow);
     }
 }

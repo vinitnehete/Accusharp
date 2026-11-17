@@ -45,12 +45,13 @@ section is the short, current answer. For the whole system in one place see
 | Login throttle | 15 failed logins per client address in 5 minutes (`LoginRateLimiter`), on top of the per-account lock |
 | Account lock | 5 wrong passwords. HR/ADMIN can unlock an employee (`POST /api/employees/{id}/unlock`) and a password reset also unlocks. There is no unlock for a platform user or for the company admin (Fable-Finding S-01) |
 | Passwords | BCrypt; new passwords 12-72 characters with a letter and a digit, not containing the user id. Every new account gets a one-time temporary password and `mustChangePassword=true` (the flag is not enforced by the server - Fable-Finding S-07) |
-| Permissions | 57 codes in `PermissionCode`. Fixed-role grants are held in memory; custom-role grants are read from the database on each check |
+| Permissions | 57 codes in `PermissionCode`. Fixed-role grants are held in memory; custom-role grants are read from the database **once per request** and never kept between requests, so a changed role works on the very next call (`RequestQueryCountHttpTest`) |
 | Data scope | `SCOPE_DIRECT_REPORTS`, `SCOPE_ALL_REPORTS`, `SCOPE_COMPANY` (Phase 16) |
 | Pay visibility | `PAY_READ`, or your own figures |
 | Company admin | One per company, a company account and not an employee (Phase 17) |
 | Subscription | Optional services and access dates per company (Phase 21) |
 | Encryption at rest | Bank account, IFSC, UAN and ESIC numbers, AES-256-GCM |
+| Lists across people | Leave by status, leave calendar, payroll for a month, attendance and leave reports, dashboard: the rows are asked for **by the employees the caller may see**, in the query. No other company's rows are loaded (Phase 22) |
 
 Statements further down that are no longer true are marked *(out of date)* where they stand.
 
@@ -261,7 +262,8 @@ check is fully live for real traffic.
   take the *whole list* down instead of just being excluded - not
   "isolated," just broken. Fixed with a filtering wrapper
   (`toResponseIfAccessible`) that drops inaccessible rows instead of
-  propagating the exception.
+  propagating the exception. *(out of date: that wrapper ended in a 500 once two
+  companies had leave, and was removed in Phase 22.)*
 - `SalaryRule` was a single global row every company shared - a real
   multi-tenancy bug (Section 19 of the original spec), not just an
   access-control gap. Now one row per company plus a `company = null`
@@ -1414,6 +1416,64 @@ the door, and the logo's type, size, privacy and lifecycle),
   not offer such permissions.
 - The mobile app receives the same 403 and the same narrowed permissions; its
   screens were not changed.
+
+## Lists read only the caller's people (Phase 22, 16 November 2026)
+
+Fixes Fable-Finding **S-02** and the list half of **S-18** (TECHNICAL_AUDIT R-02).
+
+**What was wrong.** Several lists had no company or employee filter in their query. They
+read every company's rows and dropped the others in Java. For leave this was done by
+catching `NotFoundException` per row; that exception passes through another
+`@Transactional` method, marks the transaction rollback-only, and the request ended in
+**500** as soon as a second company had a leave row.
+
+**What it is now.** One rule: *a list that is not asked for by employee starts from the
+employees the caller may see, and asks the database for those employees' rows.*
+
+| List | Starts from | Query |
+|---|---|---|
+| `GET /api/leaves?status=`, `/api/leaves/calendar`, `/api/leaves/pending/{id}` | `EmployeeService.getReachableByUserId()` | `LeaveRequestRepository.findAllByUserIdIn...` |
+| Payroll for a month (12 reports, payslips, dashboard) | `getVisibleEntities()` | `PayrollRepository.findAllByEmployeeIdInAndMonthAndYearAndStatus` |
+| Attendance reports, contractor attendance report | the report's own employee list | `MonthlyAttendanceSummaryRepository.findAllByUserIdInAndMonth` |
+| Leave balance report, full-and-final leave balances | the report's own employee list | `LeaveBalanceRepository.findAllByUserIdInAndLeaveYear` |
+| Dashboard: on leave today, pending leave, leave usage | `getActiveVisibleEntities()` | `LeaveRequestRepository.findAllByUserIdIn...` |
+| Dashboard: birthdays and work anniversaries | the same employees, already loaded | none |
+| Holiday override on the roster | the company's active employees | `ShiftScheduleRepository.findAllByUserIdInAndShiftDateBetween` |
+
+`getReachableByUserId()` is the list form of `getEntityByUserId` + `assertSelfOrManages`:
+the caller's company, narrowed by data scope (self, direct reports, all reports, company).
+
+The repository methods without a filter were **deleted** (`findAllByStatus`,
+`findAllByStatusIn`, `findAllByStatusInAndFromDate...`, `findAllByMonthAndYearAndStatus`,
+`findAllByMonth`, `findAllByLeaveYear`, `findBirthdaysInMonth`,
+`findWorkAnniversariesInMonth`), so a new list cannot use them by mistake.
+
+Who sees what did not change. Test: `TwoCompanyListsHttpTest` (two companies with leave on
+the same day; admin, supervisor and the other company's admin; leave lists, calendar,
+pending list and dashboard).
+
+Still true: the child tables have no `company_id` column, so the wall is "by the list of
+employees", not a database constraint (S-18, long-term part).
+
+## Monthly attendance summary upload (Phase 23, 16 November 2026)
+
+Four endpoints under `/api/attendance/summary-upload` (README, "Attendance kept by hand").
+No new permission code.
+
+| Check | How |
+|---|---|
+| Permission | `ATTENDANCE_CORRECT` to upload (JSON or CSV) and remove; `ATTENDANCE_READ` to list. Both are in the base product, not in an optional service |
+| Actor | `uploadedBy` is overwritten from the token |
+| Company | target resolved through `EmployeeService.getEntityByUserId` - another company's employee answers 404 |
+| Reach | `assertManages`: someone the caller manages, never their own month, never the admin login. A contractor's worker is refused (not paid here) |
+| List | starts from `getReachableByUserId()` and asks for those employees' rows. `GET /api/leaves/monthly-summary` (`LEAVE_READ`) the same way, or `getEntityByUserId` + `assertSelfOrManages` for one `userId` (404 otherwise); it returns leave days only |
+| Pay | the rows hold days and hours only, no pay figures |
+| Audit | `ATTENDANCE_SUMMARY_UPLOAD`, `ATTENDANCE_SUMMARY_REMOVE`; the unlock is the existing `ATTENDANCE_UNLOCK` |
+| Table | `attendance_summary_upload` carries `company_id` and `employee_id` |
+
+These rows decide pay, like a corrected attendance day does. A row is frozen once payroll
+has been generated from it and can only be reopened with `ATTENDANCE_UNLOCK`.
+Tests: `AttendanceSummaryUploadHttpTest` (403, 404 other company, 404 own month, CSV).
 
 ## Not yet built (next phases)
 

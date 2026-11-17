@@ -487,8 +487,7 @@ public class PayrollRegisterService {
         leavers.stream()
                 .map(employee -> employee.getRelievingDate().getYear())
                 .distinct()
-                .forEach(year -> leaveBalanceRepository.findAllByLeaveYear(year).stream()
-                        .filter(balance -> byUserId.containsKey(balance.getUserId()))
+                .forEach(year -> leaveBalanceRepository.findAllByUserIdInAndLeaveYear(byUserId.keySet(), year).stream()
                         .filter(balance -> balance.getLeaveType().isPaid())
                         .forEach(balance -> balances.merge(balance.getUserId(), available(balance),
                                 BigDecimal::add)));

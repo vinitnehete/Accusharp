@@ -9,7 +9,6 @@ import com.accusharp.hrms.service.attendance.AttendanceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.YearMonth;
 import java.util.List;
@@ -52,7 +51,8 @@ public class ContractorAttendanceService {
      *        would invent a dispute on the contractor's invoice rather than
      *        surface an HR oversight.
      */
-    @Transactional
+    // No transaction of its own: AttendanceService#generate commits each worker
+    // separately, and the two lookups below are transactional themselves.
     public AttendanceGenerationResponse generate(Long contractorId, YearMonth month, String generatedBy,
                                                  boolean overwriteManual, boolean dryRun,
                                                  boolean includeUnrostered) {

@@ -12,10 +12,6 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
 
     List<LeaveRequest> findAllByUserIdOrderByFromDateDesc(String userId);
 
-    List<LeaveRequest> findAllByStatus(LeaveStatus status);
-
-    List<LeaveRequest> findAllByStatusIn(List<LeaveStatus> statuses);
-
     List<LeaveRequest> findAllBySupervisorIdAndStatus(String supervisorId, LeaveStatus status);
 
     /** Any request whose range overlaps [fromDate, toDate]. */
@@ -25,9 +21,6 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     /** Batched form of the above across many employees at once. */
     List<LeaveRequest> findAllByUserIdInAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
             List<String> userIds, List<LeaveStatus> statuses, LocalDate toDate, LocalDate fromDate);
-
-    List<LeaveRequest> findAllByStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-            List<LeaveStatus> statuses, LocalDate toDate, LocalDate fromDate);
 
     /**
      * Every request of any status whose range overlaps the window, for a
@@ -40,5 +33,7 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
             Collection<String> userIds, LocalDate toDate, LocalDate fromDate);
 
     /** Whether any of these employees has a live leave request - see {@code LeaveSettingsService}. */
+    List<LeaveRequest> findAllByUserIdInAndStatusIn(Collection<String> userIds, Collection<LeaveStatus> statuses);
+
     boolean existsByUserIdInAndStatusIn(Collection<String> userIds, Collection<LeaveStatus> statuses);
 }

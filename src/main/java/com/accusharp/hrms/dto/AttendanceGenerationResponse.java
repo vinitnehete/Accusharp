@@ -31,8 +31,22 @@ public record AttendanceGenerationResponse(
         int lockedSkipped,
         List<String> employeesWithoutRoster,
         boolean dryRun,
-        List<DayChange> changes
+        List<DayChange> changes,
+        List<Failure> failures,
+        /**
+         * Employees left alone because their month was given as an uploaded
+         * summary - a month has one source. Not counted in {@code employeesProcessed}.
+         */
+        List<String> employeesWithUploadedSummary
 ) {
+    /**
+     * An employee whose attendance could not be generated. Nothing was saved for
+     * them; everybody else in the run was generated and saved as usual.
+     * {@code employeesProcessed} does not count them.
+     */
+    public record Failure(String userId, String employeeName, String reason) {
+    }
+
 
     /**
      * One day a run would change, before and after. A day whose status and

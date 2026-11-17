@@ -7,7 +7,6 @@ import com.accusharp.hrms.entity.Payroll;
 import com.accusharp.hrms.entity.ShiftSchedule;
 import com.accusharp.hrms.enums.AttendanceStatus;
 import com.accusharp.hrms.enums.LeaveStatus;
-import com.accusharp.hrms.repository.EmployeeRepository;
 import com.accusharp.hrms.repository.LeaveRequestRepository;
 import com.accusharp.hrms.repository.ShiftScheduleRepository;
 import com.accusharp.hrms.service.EmployeeService;
@@ -20,9 +19,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.Month;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +47,6 @@ public class DashboardService {
     private static final int ATTENDANCE_TREND_DAYS = 14;
     private static final int PAYROLL_COST_MONTHS = 6;
 
-    private final EmployeeRepository employeeRepository;
     private final LeaveRequestRepository leaveRequestRepository;
     private final ShiftScheduleRepository shiftScheduleRepository;
     private final DefaultRosterResolver defaultRosterResolver;
@@ -82,13 +80,14 @@ public class DashboardService {
 
     private ReportDtos.Cards buildCards(LocalDate today, List<Employee> active,
                                         Map<LocalDate, Map<String, AttendanceStatus>> statusesByDate) {
-        Set<String> visibleUserIds = Set.copyOf(userIds(active));
 
-        Set<String> onLeaveToday = leaveRequestRepository
-                .findAllByStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-                        List.of(LeaveStatus.APPROVED), today, today)
+        List<String> visibleIds = userIds(active);
+        // Every leave read below is asked for by employee: the rows of other
+        // companies are never loaded.
+        Set<String> onLeaveToday = active.isEmpty() ? Set.of() : leaveRequestRepository
+                .findAllByUserIdInAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
+                        visibleIds, List.of(LeaveStatus.APPROVED), today, today)
                 .stream().map(LeaveRequest::getUserId)
-                .filter(visibleUserIds::contains)
                 .collect(Collectors.toSet());
 
         long presentToday = countPresent(active, statusesByDate.get(today));
@@ -108,10 +107,10 @@ public class DashboardService {
         YearMonth thisMonth = YearMonth.from(today);
         long payrollGenerated = payrollService.getPeriodForCaller(thisMonth.getMonthValue(), thisMonth.getYear()).size();
 
-        long pendingLeave = leaveRequestRepository
-                .findAllByStatusIn(List.of(LeaveStatus.PENDING, LeaveStatus.SUPERVISOR_APPROVED)).stream()
-                .filter(request -> visibleUserIds.contains(request.getUserId()))
-                .count();
+        long pendingLeave = active.isEmpty() ? 0 : leaveRequestRepository
+                .findAllByUserIdInAndStatusIn(visibleIds,
+                        List.of(LeaveStatus.PENDING, LeaveStatus.SUPERVISOR_APPROVED))
+                .size();
 
         return new ReportDtos.Cards(
                 active.size(),
@@ -121,13 +120,12 @@ public class DashboardService {
                 pendingLeave,
                 unscheduledTomorrow,
                 payrollGenerated,
-                upcomingBirthdays(today, visibleUserIds),
-                upcomingAnniversaries(today, visibleUserIds));
+                upcomingBirthdays(today, active),
+                upcomingAnniversaries(today, active));
     }
 
     private ReportDtos.Charts buildCharts(LocalDate today, List<Employee> active,
                                           Map<LocalDate, Map<String, AttendanceStatus>> statusesByDate) {
-        Set<String> visibleUserIds = Set.copyOf(userIds(active));
 
         List<ReportDtos.PointLong> attendanceTrend = new ArrayList<>();
         for (int offset = ATTENDANCE_TREND_DAYS - 1; offset >= 0; offset--) {
@@ -160,10 +158,9 @@ public class DashboardService {
 
         Map<String, BigDecimal> leaveUsage = new LinkedHashMap<>();
         LocalDate yearStart = LocalDate.of(today.getYear(), 1, 1);
-        leaveRequestRepository.findAllByStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-                        List.of(LeaveStatus.APPROVED), today, yearStart)
-                .stream()
-                .filter(request -> visibleUserIds.contains(request.getUserId()))
+        (active.isEmpty() ? List.<LeaveRequest>of() : leaveRequestRepository
+                .findAllByUserIdInAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
+                        userIds(active), List.of(LeaveStatus.APPROVED), today, yearStart))
                 .forEach(request -> leaveUsage.merge(request.getLeaveType().name(),
                         request.getTotalDays(), BigDecimal::add));
         List<ReportDtos.PointAmount> leaveUsagePoints = leaveUsage.entrySet().stream()
@@ -187,22 +184,30 @@ public class DashboardService {
                 .count();
     }
 
-    private List<ReportDtos.PersonEvent> upcomingBirthdays(LocalDate today, Set<String> visibleUserIds) {
-        Month month = today.getMonth();
-        return employeeRepository.findBirthdaysInMonth(month.getValue()).stream()
-                .filter(employee -> visibleUserIds.contains(employee.getUserId()))
-                .filter(employee -> employee.getDateOfBirth().getDayOfMonth() >= today.getDayOfMonth())
+    /**
+     * Birthdays still to come this month, among the people already loaded for
+     * this dashboard - no second read of the employee table.
+     */
+    private List<ReportDtos.PersonEvent> upcomingBirthdays(LocalDate today, List<Employee> active) {
+        return active.stream()
+                .filter(employee -> employee.getDateOfBirth() != null
+                        && employee.getDateOfBirth().getMonth() == today.getMonth()
+                        && employee.getDateOfBirth().getDayOfMonth() >= today.getDayOfMonth())
+                .sorted(Comparator.comparingInt(employee -> employee.getDateOfBirth().getDayOfMonth()))
                 .map(employee -> new ReportDtos.PersonEvent(employee.getUserId(), employee.getEmployeeName(),
                         employee.getDateOfBirth().withYear(today.getYear()), null))
                 .toList();
     }
 
-    private List<ReportDtos.PersonEvent> upcomingAnniversaries(LocalDate today, Set<String> visibleUserIds) {
-        Month month = today.getMonth();
+    /** Work anniversaries still to come this month - only for people who joined before it began. */
+    private List<ReportDtos.PersonEvent> upcomingAnniversaries(LocalDate today, List<Employee> active) {
         LocalDate monthStart = today.withDayOfMonth(1);
-        return employeeRepository.findWorkAnniversariesInMonth(month.getValue(), monthStart).stream()
-                .filter(employee -> visibleUserIds.contains(employee.getUserId()))
-                .filter(employee -> employee.getJoiningDate().getDayOfMonth() >= today.getDayOfMonth())
+        return active.stream()
+                .filter(employee -> employee.getJoiningDate() != null
+                        && employee.getJoiningDate().getMonth() == today.getMonth()
+                        && employee.getJoiningDate().isBefore(monthStart)
+                        && employee.getJoiningDate().getDayOfMonth() >= today.getDayOfMonth())
+                .sorted(Comparator.comparingInt(employee -> employee.getJoiningDate().getDayOfMonth()))
                 .map(employee -> new ReportDtos.PersonEvent(employee.getUserId(), employee.getEmployeeName(),
                         employee.getJoiningDate().withYear(today.getYear()),
                         today.getYear() - employee.getJoiningDate().getYear()))

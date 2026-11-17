@@ -77,6 +77,13 @@ public class WorkPolicyResolver {
     }
 
     /** Whether this employee goes through the attendance process at all on {@code date}. */
+    /** The same answer from policies already loaded - for a list, which loads the company's policies once. */
+    public LeaveApprovalFlow leaveApprovalFlow(List<WorkPolicy> companyPolicies, Employee employee, LocalDate date) {
+        return resolve(companyPolicies, employee, date)
+                .map(WorkPolicy::leaveApprovalOrDefault)
+                .orElse(LeaveApprovalFlow.SUPERVISOR_THEN_HR);
+    }
+
     @Transactional(readOnly = true)
     public boolean tracksAttendance(Employee employee, LocalDate date) {
         return policyFor(employee, date).map(WorkPolicy::tracksAttendance).orElse(true);

@@ -19,6 +19,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Replays the month-scoped policy rules over a month's days, in date order.
@@ -95,6 +96,22 @@ public class MonthPolicyEvaluator {
                                    Set<LocalDate> workingDates,
                                    Set<LocalDate> latePenalisedDates,
                                    ResolvedPolicy policy) {
+        return apply(userId, month, days, workingDates, latePenalisedDates, policy,
+                adjacentLeaveUnpaid -> sandwichLeaveEvaluator.charge(userId, month, adjacentLeaveUnpaid));
+    }
+
+    /**
+     * The same, for a caller that already holds the days the sandwich rule reads
+     * (the batched summary rebuild): {@code sandwichCharge} answers the month's
+     * charge for a given "adjacent leave is unpaid" setting, and is only asked
+     * when a sandwich rule applies.
+     */
+    public MonthPolicyResult apply(String userId, YearMonth month,
+                                   List<DailyAttendanceResponse> days,
+                                   Set<LocalDate> workingDates,
+                                   Set<LocalDate> latePenalisedDates,
+                                   ResolvedPolicy policy,
+                                   Function<Boolean, SandwichLeaveEvaluator.Charge> sandwichCharge) {
         if (policy.isEmpty() || !policy.hasAnyMonthRule()) {
             return MonthPolicyResult.NONE;
         }
@@ -119,7 +136,7 @@ public class MonthPolicyEvaluator {
         SandwichLeaveEvaluator.Charge sandwich = SandwichLeaveEvaluator.Charge.NONE;
         AttendancePolicyRule sandwichRule = policy.rule(RuleType.SANDWICH_LEAVE).orElse(null);
         if (sandwichRule != null) {
-            sandwich = sandwichLeaveEvaluator.charge(userId, month,
+            sandwich = sandwichCharge.apply(
                     codec.parse(sandwichRule, SandwichLeave.class).adjacentLeaveUnpaid());
             if (sandwich.lopDays().signum() > 0) {
                 outcomes.add(sandwichOutcome(userId, month, sandwich, sandwichRule));

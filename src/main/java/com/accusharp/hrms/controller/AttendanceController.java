@@ -6,18 +6,23 @@ import com.accusharp.hrms.dto.AttendanceCorrectionRequest;
 import com.accusharp.hrms.dto.AttendanceGenerationRequest;
 import com.accusharp.hrms.dto.AttendanceGenerationResponse;
 import com.accusharp.hrms.dto.AttendanceRecordResponse;
+import com.accusharp.hrms.dto.AttendanceSummaryUploadResponse;
+import com.accusharp.hrms.dto.AttendanceSummaryUploadRow;
 import com.accusharp.hrms.dto.DailyAttendanceResponse;
 import com.accusharp.hrms.dto.MonthlyAttendanceResponse;
 import com.accusharp.hrms.dto.BulkImportResult;
 import com.accusharp.hrms.entity.MonthlyAttendanceSummary;
 import com.accusharp.hrms.security.UserPrincipal;
 import com.accusharp.hrms.service.attendance.AttendanceService;
+import com.accusharp.hrms.service.attendance.AttendanceSummaryUploadService;
 import com.accusharp.hrms.util.AttendanceCsvParser;
+import com.accusharp.hrms.util.AttendanceSummaryCsvParser;
 import com.accusharp.hrms.util.ParsedCsvRow;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -46,6 +51,7 @@ import java.util.Map;
 public class AttendanceController {
 
     private final AttendanceService attendanceService;
+    private final AttendanceSummaryUploadService summaryUploadService;
 
     /** Generates the stored attendance for a period - one employee, several, or all. */
     @PreAuthorize("@authz.can('ATTENDANCE_GENERATE')")
@@ -124,6 +130,71 @@ public class AttendanceController {
         }
         return new AttendanceBulkUploadResponse(rows.size(), applied.size(), skipped.size(),
                 applied, skipped, errors);
+    }
+
+    // ---- attendance kept by hand: one line of totals per employee per month ----
+
+    /**
+     * Stores one employee's month as totals - days present, absent and on each
+     * paid leave, and for a day-wise worker the hours - which payroll for that
+     * month is then run from. See {@link AttendanceSummaryUploadService} for the
+     * rules; sending the same employee and month again replaces the row.
+     */
+    @PreAuthorize("@authz.can('ATTENDANCE_CORRECT')")
+    @PostMapping("/summary-upload")
+    public AttendanceSummaryUploadResponse uploadSummary(@AuthenticationPrincipal UserPrincipal principal,
+                                                         @Valid @RequestBody AttendanceSummaryUploadRow row) {
+        row.setUploadedBy(principal.getUsername());
+        return summaryUploadService.upload(row);
+    }
+
+    /**
+     * The same for many employees from one CSV - the month is given once for the
+     * file, see {@link AttendanceSummaryCsvParser} for the header. Each row is
+     * applied on its own: a refused row is reported and the rest carry on.
+     */
+    @PreAuthorize("@authz.can('ATTENDANCE_CORRECT')")
+    @PostMapping(value = "/summary-upload/csv", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public BulkImportResult<AttendanceSummaryUploadResponse> uploadSummaryCsv(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam @DateTimeFormat(pattern = "yyyy-MM") YearMonth month) {
+        List<ParsedCsvRow<AttendanceSummaryUploadRow>> rows = AttendanceSummaryCsvParser.parse(file, month);
+        List<AttendanceSummaryUploadResponse> stored = new ArrayList<>();
+        List<BulkImportResult.RowError> errors = new ArrayList<>();
+
+        for (ParsedCsvRow<AttendanceSummaryUploadRow> row : rows) {
+            if (!row.isOk()) {
+                errors.add(new BulkImportResult.RowError(row.rowNumber(), null, row.error()));
+                continue;
+            }
+            AttendanceSummaryUploadRow value = row.value();
+            value.setUploadedBy(principal.getUsername());
+            try {
+                stored.add(summaryUploadService.upload(value));
+            } catch (RuntimeException e) {
+                errors.add(new BulkImportResult.RowError(row.rowNumber(), value.getUserId(), e.getMessage()));
+            }
+        }
+        return BulkImportResult.of(rows.size(), stored, errors);
+    }
+
+    /** The month's uploaded summaries of the people the caller may see. */
+    @PreAuthorize("@authz.can('ATTENDANCE_READ')")
+    @GetMapping("/summary-upload")
+    public List<AttendanceSummaryUploadResponse> listSummaries(
+            @RequestParam @DateTimeFormat(pattern = "yyyy-MM") YearMonth month) {
+        return summaryUploadService.list(month);
+    }
+
+    /** Takes one employee's uploaded month away and gives its leave back. Refused once payroll has locked it. */
+    @PreAuthorize("@authz.can('ATTENDANCE_CORRECT')")
+    @DeleteMapping("/summary-upload/{userId}")
+    public ResponseEntity<Void> removeSummary(
+            @PathVariable String userId,
+            @RequestParam @DateTimeFormat(pattern = "yyyy-MM") YearMonth month) {
+        summaryUploadService.remove(userId, month);
+        return ResponseEntity.noContent().build();
     }
 
     /** Reopens a month frozen by payroll. Regenerate payroll afterwards. */

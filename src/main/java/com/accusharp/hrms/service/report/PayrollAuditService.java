@@ -232,6 +232,8 @@ public class PayrollAuditService {
         BigDecimal multiplier = payroll.getRuleOvertimeRateMultiplier() == null
                 ? BigDecimal.ONE : payroll.getRuleOvertimeRateMultiplier();
         boolean overtimePaid = payroll.getOtAllowance() != null && payroll.getOtAllowance().signum() > 0;
+        // A run that paid the holidays as overtime hours paid them nothing as days.
+        boolean holidaysAsOvertime = Boolean.TRUE.equals(payroll.getHolidaysPaidAsOvertime());
         // The most base days a DAY_WISE run pays. Days past it are paid through
         // the month's overtime (see PayrollService#monthlyOvertimeHours), so the
         // table stops there too and adds up to the run.
@@ -249,7 +251,7 @@ public class PayrollAuditService {
             DailyAttendance record = stored.get(date);
             LeaveCalculationService.LeaveDay leave = leaveDays.get(date);
 
-            BigDecimal paidFraction = paidFraction(date, record, leave, dayWise, window);
+            BigDecimal paidFraction = paidFraction(date, record, leave, dayWise, holidaysAsOvertime, window);
             if (dayWise) {
                 paidFraction = paidFraction.min(dayWiseCap.subtract(paidDaysTotal).max(BigDecimal.ZERO))
                         .setScale(DAY_SCALE, RoundingMode.HALF_UP);
@@ -335,7 +337,8 @@ public class PayrollAuditService {
      *   <li>DAY_WISE is paid per attended working day, so only the
      *       attendance status counts: a weekly off, or a day with no record
      *       at all is worth nothing. The one exception is a mandatory holiday
-     *       on a day they would have worked, which is paid in full.</li>
+     *       on a day they would have worked, which is paid in full - when the
+     *       run paid holidays as days rather than as overtime hours.</li>
      *   <li>Everyone else is salaried against the full calendar month, so
      *       every day inside the employed window is paid except the LOP
      *       portion - weekly offs and holidays included, and so is a day the
@@ -354,11 +357,13 @@ public class PayrollAuditService {
      */
     private BigDecimal paidFraction(LocalDate date, DailyAttendance record,
                                     LeaveCalculationService.LeaveDay leave, boolean dayWise,
-                                    EmployedWindow window) {
+                                    boolean holidaysAsOvertime, EmployedWindow window) {
         if (dayWise) {
             // A mandatory holiday on a day they would have worked is paid in
-            // full, as payroll pays it - see PayrollService.build.
-            if (record != null && record.isHoliday() && !record.isWeekOff() && window.covers(date)) {
+            // full as a day - unless the run paid it as overtime hours, as it
+            // does for an overtime-eligible worker. See PayrollService.build.
+            if (!holidaysAsOvertime
+                    && record != null && record.isHoliday() && !record.isWeekOff() && window.covers(date)) {
                 return BigDecimal.ONE.setScale(DAY_SCALE);
             }
             return record != null && record.isWorkingDay()

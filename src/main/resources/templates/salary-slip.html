@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!--/*
+  The printed salary slip. Rendered by SalarySlipService#renderHtml from a payroll
+  snapshot - nothing is calculated here.
+
+  Variables:
+    slip        SalarySlipResponse
+    logo        the company's logo as a data: URL, or null when it has none
+    generatedAt when the payroll was generated, already formatted
+    employee    label/value rows of who the slip is for
+    attendance  label/value rows of the month's attendance
+
+  Rules for whoever edits this:
+    - th:text only, never th:utext: every value is text, not markup.
+    - No scripts and nothing fetched from another address: the slip is opened
+      inside the application, whose security policy allows neither. The logo is
+      embedded as a data: URL for the same reason.
+*/-->
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+<meta charset="utf-8">
+<title th:text="'Salary Slip - ' + ${slip.employeeName()} + ' - ' + ${slip.period()}">Salary Slip</title>
+<style>
+body{font-family:Arial,Helvetica,sans-serif;margin:24px;color:#222}
+.head{display:flex;align-items:center;gap:14px;border-bottom:2px solid #222;padding-bottom:10px}
+.head img{height:56px;max-width:180px;object-fit:contain}
+h1{font-size:18px;margin:0 0 4px}
+h2{font-size:13px;margin:18px 0 6px}
+.muted{color:#666;font-size:12px}
+table{border-collapse:collapse;width:100%;margin-top:6px;font-size:12px}
+th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}
+th{background:#f2f2f2}
+td.amt,th.amt{text-align:right}
+.net{margin-top:14px;font-size:14px;font-weight:bold}
+@media print{body{margin:0}}
+</style>
+</head>
+<body>
+<div class="head">
+  <img th:if="${logo != null}" th:src="${logo}" th:alt="${slip.companyName()} + ' logo'">
+  <div>
+    <h1 th:text="${#strings.isEmpty(slip.companyName())} ? '-' : ${slip.companyName()}">Company</h1>
+    <div class="muted"
+         th:text="'Salary Slip for ' + ${slip.period()} + ' · revision ' + ${slip.revision()} + ' · generated ' + ${generatedAt}">
+      Salary Slip
+    </div>
+  </div>
+</div>
+
+<h2>Employee</h2>
+<table>
+  <tr th:each="row : ${employee}"><td th:text="${row.label()}">Label</td><td th:text="${row.value()}">Value</td></tr>
+</table>
+
+<h2>Attendance</h2>
+<table>
+  <tr th:each="row : ${attendance}"><td th:text="${row.label()}">Label</td><td th:text="${row.value()}">Value</td></tr>
+</table>
+
+<h2>Earnings</h2>
+<table>
+  <tr><th>Component</th><th>Amount</th></tr>
+  <tr th:each="line : ${slip.earnings()}">
+    <td th:text="${line.label()}">Component</td><td class="amt" th:text="${line.amount()}">0.00</td>
+  </tr>
+  <tr><th>Total Earnings</th><th class="amt" th:text="${slip.totalEarnings()}">0.00</th></tr>
+</table>
+
+<h2>Deductions</h2>
+<table>
+  <tr><th>Component</th><th>Amount</th></tr>
+  <tr th:each="line : ${slip.deductions()}">
+    <td th:text="${line.label()}">Component</td><td class="amt" th:text="${line.amount()}">0.00</td>
+  </tr>
+  <tr><th>Total Deductions</th><th class="amt" th:text="${slip.totalDeductions()}">0.00</th></tr>
+</table>
+
+<th:block th:if="${!slip.recoveryBalances().isEmpty()}">
+<h2>Loans &amp; Recoveries</h2>
+<table>
+  <tr><th>Type</th><th>Opening Balance</th><th>Recovered</th><th>Balance</th></tr>
+  <tr th:each="balance : ${slip.recoveryBalances()}">
+    <td th:text="${balance.label()}">Type</td>
+    <td class="amt" th:text="${balance.openingBalance() == null} ? '0.00' : ${balance.openingBalance()}">0.00</td>
+    <td class="amt" th:text="${balance.recovered() == null} ? '0.00' : ${balance.recovered()}">0.00</td>
+    <td class="amt" th:text="${balance.closingBalance() == null} ? '0.00' : ${balance.closingBalance()}">0.00</td>
+  </tr>
+</table>
+</th:block>
+
+<div class="net" th:text="'Net Salary: ' + ${slip.netSalary()}">Net Salary</div>
+<div class="muted" th:text="${slip.netSalaryInWords()}">Amount in words</div>
+<p class="muted">This is a system generated salary slip.</p>
+</body>
+</html>

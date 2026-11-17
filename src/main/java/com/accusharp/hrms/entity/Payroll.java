@@ -114,6 +114,24 @@ public class Payroll {
     @Column(name = "payroll_mode", length = 20)
     private PayrollMode payrollMode;
 
+    /**
+     * Where the attendance figures on this row came from, when not from
+     * generated days: {@code UPLOADED_SUMMARY} for a month given as totals
+     * (see {@code AttendanceSummaryUpload}). Null on every other row, which is
+     * every row written before this existed.
+     */
+    @Column(name = "attendance_source", length = 30)
+    private String attendanceSource;
+
+    /**
+     * How a per-attended-day run paid the mandatory holidays: {@code true} as one
+     * standard day's hours each in {@link #getOvertimeHours()} (overtime-eligible
+     * employees), {@code false} as payable days. Null on rows written before this
+     * existed, and on salaried rows - both paid holidays as days.
+     */
+    @Column(name = "holidays_paid_as_overtime")
+    private Boolean holidaysPaidAsOvertime;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "work_policy_scope", length = 20)
     private RuleScope workPolicyScope;

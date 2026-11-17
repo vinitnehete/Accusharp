@@ -7,7 +7,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -80,26 +79,6 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long> {
     List<Employee> findByCategoryId(Long categoryId);
 
     List<Employee> findByCompanyId(Long companyId);
-
-    @Query("""
-            select e from Employee e
-            where e.recordStatus = com.accusharp.hrms.enums.RecordStatus.ACTIVE
-              and e.dateOfBirth is not null
-              and month(e.dateOfBirth) = :month
-            order by day(e.dateOfBirth)
-            """)
-    List<Employee> findBirthdaysInMonth(@Param("month") int month);
-
-    @Query("""
-            select e from Employee e
-            where e.recordStatus = com.accusharp.hrms.enums.RecordStatus.ACTIVE
-              and e.joiningDate is not null
-              and month(e.joiningDate) = :month
-              and e.joiningDate < :monthStart
-            order by day(e.joiningDate)
-            """)
-    List<Employee> findWorkAnniversariesInMonth(@Param("month") int month,
-                                               @Param("monthStart") LocalDate monthStart);
 
     /** How many employees are on an employment type - the delete guard. */
     long countByEmploymentTypeId(Long employmentTypeId);

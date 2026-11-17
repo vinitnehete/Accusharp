@@ -2,6 +2,7 @@ package com.accusharp.hrms.service.payroll;
 
 import com.accusharp.hrms.dto.PayrollDebugRow;
 import com.accusharp.hrms.dto.PayrollRequest;
+import com.accusharp.hrms.entity.AttendanceSummaryUpload;
 import com.accusharp.hrms.entity.Employee;
 import com.accusharp.hrms.entity.MonthlyAttendanceSummary;
 import com.accusharp.hrms.entity.Payroll;
@@ -19,8 +20,10 @@ import com.accusharp.hrms.repository.PayrollRepository;
 import com.accusharp.hrms.repository.SalaryRevisionRepository;
 import com.accusharp.hrms.service.AuditService;
 import com.accusharp.hrms.service.EmployeeService;
+import com.accusharp.hrms.service.HolidayService;
 import com.accusharp.hrms.service.SalaryRuleService;
 import com.accusharp.hrms.service.attendance.AttendanceService;
+import com.accusharp.hrms.service.attendance.AttendanceSummaryUploadService;
 import com.accusharp.hrms.service.calculation.DeductionCalculationService;
 import com.accusharp.hrms.service.calculation.LopCalculationService;
 import com.accusharp.hrms.service.calculation.SalaryCalculationService;
@@ -83,6 +86,9 @@ import java.util.stream.Collectors;
 @Slf4j
 public class PayrollService {
 
+    /** {@link Payroll#getAttendanceSource()} for a month paid from an uploaded monthly summary. */
+    public static final String ATTENDANCE_FROM_UPLOADED_SUMMARY = "UPLOADED_SUMMARY";
+
     private static final int SCALE = SalaryCalculationService.SCALE;
 
     private final PayrollRepository payrollRepository;
@@ -98,6 +104,8 @@ public class PayrollService {
     private final AuditService auditService;
     private final LeaveAccrualService leaveAccrualService;
     private final WorkPolicyResolver workPolicyResolver;
+    private final AttendanceSummaryUploadService summaryUploadService;
+    private final HolidayService holidayService;
 
     /**
      * Generates the period once; a second call is a conflict.
@@ -253,8 +261,12 @@ public class PayrollService {
         // Scope decides whose records; pay visibility decides whose pay - a
         // supervisor's team scope alone yields only their own payroll.
         Predicate<String> seesPay = employeeService.payVisibility();
-        return payrollRepository.findAllByMonthAndYearAndStatus(month, year, PayrollStatus.GENERATED).stream()
-                .filter(payroll -> visibleUserIds.contains(payroll.getEmployeeId()))
+        if (visibleUserIds.isEmpty()) {
+            return List.of();
+        }
+        // Asked for by employee: another company's payroll rows are never loaded.
+        return payrollRepository.findAllByEmployeeIdInAndMonthAndYearAndStatus(
+                        visibleUserIds, month, year, PayrollStatus.GENERATED).stream()
                 .filter(payroll -> seesPay.test(payroll.getEmployeeId()))
                 .toList();
     }
@@ -382,8 +394,14 @@ public class PayrollService {
         // outright if the period was never generated - unless this population is
         // paid a fixed monthly salary, where attendance is neither consulted nor
         // required and the month reads as employed throughout.
+        // A month whose attendance was given as totals is paid from those totals;
+        // otherwise from the days generated from punches.
+        Optional<AttendanceSummaryUpload> uploaded = fixedMonthly ? Optional.empty()
+                : summaryUploadService.find(employee.getUserId(), period);
         MonthlyAttendanceSummary attendance = fixedMonthly
                 ? employedMonth(employee, period, window)
+                : uploaded.isPresent()
+                ? summaryUploadService.toSummary(uploaded.get(), employee)
                 : attendanceService.getGeneratedSummary(employee, period);
 
         // Locked immediately after reading it, not after the calculation below -
@@ -395,7 +413,10 @@ public class PayrollService {
         // this whole method's transaction rolls back and takes this lock write
         // with it - a failed generation never leaves a month locked with no
         // payroll to show for it.
-        if (!fixedMonthly) {
+        // Either source is frozen once it has been paid from - see the unlock.
+        if (uploaded.isPresent()) {
+            summaryUploadService.lock(uploaded.get(), employee);
+        } else if (!fixedMonthly) {
             attendanceService.lockMonth(employee, period);
         }
 
@@ -424,6 +445,7 @@ public class PayrollService {
         snapshotRule(payroll, rule);
         snapshotBehaviour(payroll, behaviour);
         payroll.setPayrollMode(fixedMonthly ? PayrollMode.FIXED_MONTHLY : PayrollMode.ATTENDANCE_BASED);
+        payroll.setAttendanceSource(uploaded.isPresent() ? ATTENDANCE_FROM_UPLOADED_SUMMARY : null);
         workPolicy.ifPresent(policy -> {
             payroll.setWorkPolicyScope(policy.getScope());
             payroll.setWorkPolicyVersion(policy.getVersion());
@@ -445,6 +467,9 @@ public class PayrollService {
         // Mandatory holidays paid into payableDays below; stays zero for every
         // model that already pays a holiday through the calendar month.
         BigDecimal paidHolidayDays = BigDecimal.ZERO;
+        // Whether those holidays are paid as overtime hours rather than as days -
+        // see holidaysPaidAsOvertime.
+        boolean holidaysAsOvertime = false;
         if (fixedMonthly) {
             // The salary structure for the days employed: a full month pays in
             // full, and only a mid-period joiner or leaver is prorated. There is
@@ -465,13 +490,18 @@ public class PayrollService {
             // relieving. presentDays itself is left alone; see
             // monthlyOvertimeHours for how the holiday meets the cap.
             // Less any a sandwich rule took away for not working either side of it.
-            paidHolidayDays = BigDecimal.valueOf(
-                    attendanceService.paidHolidayDays(employee.getUserId(), window.from(), window.to()))
+            // A month given as totals has no stored days to read the holidays
+            // from, so they come from the holiday calendar itself.
+            long holidays = uploaded.isPresent()
+                    ? calendarHolidayDays(employee, window)
+                    : attendanceService.paidHolidayDays(employee.getUserId(), window.from(), window.to());
+            paidHolidayDays = BigDecimal.valueOf(holidays)
                     .subtract(attendance.getSandwichHolidayDays()).max(BigDecimal.ZERO);
             BigDecimal attendedDays = behaviour.paidLeaveAddsPayableDays()
                     ? presentDays.add(paidLeaveDays)
                     : presentDays;
-            payableDays = attendedDays.add(paidHolidayDays).min(totalDays);
+            holidaysAsOvertime = holidaysPaidAsOvertime(employee, behaviour);
+            payableDays = attendedDays.add(holidaysAsOvertime ? BigDecimal.ZERO : paidHolidayDays).min(totalDays);
         } else {
             lopDays = attendance.getLopDays();
             // Capped by how many days of this period the employee was actually
@@ -507,11 +537,18 @@ public class PayrollService {
         // are compared to. A calendar-day type keeps the attendance engine's
         // daily-summed value (each day measured against that day's own shift
         // length, and now against that day's own OVERTIME policy rule).
+        // A holiday paid as hours is not a payable day, so it takes no slot of the
+        // base either; it is one standard day's hours on top, as paid leave is.
         BigDecimal overtimeHours = behaviour.usesMonthlyOvertime()
                 ? monthlyOvertimeHours(attendance.getTotalHours(), presentDays, paidLeaveDays,
-                        paidHolidayDays, rule, behaviour)
+                        holidaysAsOvertime ? BigDecimal.ZERO : paidHolidayDays, rule, behaviour)
+                        .add(holidaysAsOvertime
+                                ? paidHolidayDays.multiply(rule.getStandardHoursPerDay())
+                                : BigDecimal.ZERO)
+                        .setScale(SCALE, RoundingMode.HALF_UP)
                 : attendance.getOvertimeHours();
         payroll.setOvertimeHours(overtimeHours);
+        payroll.setHolidaysPaidAsOvertime(behaviour.isPaidPerAttendedDay() ? holidaysAsOvertime : null);
 
         // ---- earnings ------------------------------------------------------
         // Gross-derived lines (basicDA/hra/conveyance/education) are split across
@@ -950,6 +987,33 @@ public class PayrollService {
     private static BigDecimal unlessExcluded(Set<StatutoryDeduction> excluded, StatutoryDeduction deduction,
                                              BigDecimal amount) {
         return excluded.contains(deduction) ? BigDecimal.ZERO.setScale(SCALE, RoundingMode.HALF_UP) : amount;
+    }
+
+    /**
+     * A per-attended-day worker's mandatory holiday is paid the way their paid
+     * leave is: as one standard day's hours in overtime, leaving the salary
+     * structure at the days actually attended - when their employment type pays
+     * leave that way and they are overtime-eligible. Anyone else gets the holiday
+     * as a payable day, because overtime would pay them nothing for it. The same
+     * for generated and uploaded months.
+     */
+    private static boolean holidaysPaidAsOvertime(Employee employee, PayBehaviour behaviour) {
+        return behaviour.usesMonthlyOvertime() && behaviour.paidLeaveEarnsOvertime()
+                && employee.isOvertimeEligible();
+    }
+
+    /**
+     * The paid holidays of an uploaded month: the company's mandatory holidays
+     * inside the days the employee was on the books, leaving out any that fall on
+     * their weekly off - the same days generated attendance would have flagged
+     * "holiday, not week off". The uploaded row must therefore not count a holiday
+     * among its present days, or it is paid twice.
+     */
+    private long calendarHolidayDays(Employee employee, EmployedWindow window) {
+        Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
+        return holidayService.mandatoryHolidayDates(companyId, window.from(), window.to()).stream()
+                .filter(date -> !employee.hasConfiguredWeekOffOn(date))
+                .count();
     }
 
     private BigDecimal paidLeaveDays(MonthlyAttendanceSummary attendance) {

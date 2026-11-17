@@ -16,6 +16,7 @@ import java.time.YearMonth;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * Converts leave requests into the day counts payroll and attendance need.
@@ -55,12 +56,37 @@ public class LeaveCalculationService {
      */
     @Transactional(readOnly = true)
     public Map<LocalDate, LeaveDay> approvedLeaveDaysBetween(String userId, LocalDate first, LocalDate last) {
-        List<LeaveRequest> approved = leaveRequestRepository
+        return leaveDaysOf(leaveRequestRepository
                 .findAllByUserIdAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
-                        userId, List.of(LeaveStatus.APPROVED), last, first);
+                        userId, List.of(LeaveStatus.APPROVED), last, first), first, last);
+    }
 
+    /**
+     * Every approved leave of these employees touching the window, by employee -
+     * one read for a whole population. Turn one employee's list into days with
+     * {@link #leaveDaysOf}.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, List<LeaveRequest>> approvedLeaveByUser(List<String> userIds,
+                                                               LocalDate first, LocalDate last) {
+        return leaveRequestRepository
+                .findAllByUserIdInAndStatusInAndFromDateLessThanEqualAndToDateGreaterThanEqual(
+                        userIds, List.of(LeaveStatus.APPROVED), last, first)
+                .stream().collect(Collectors.groupingBy(LeaveRequest::getUserId));
+    }
+
+    /**
+     * One employee's approved leave as days inside {@code first..last}. Requests
+     * wholly outside the window are ignored, so a list read for a wider window
+     * can be narrowed here.
+     */
+    public static Map<LocalDate, LeaveDay> leaveDaysOf(List<LeaveRequest> approved,
+                                                       LocalDate first, LocalDate last) {
         Map<LocalDate, LeaveDay> byDate = new HashMap<>();
         for (LeaveRequest request : approved) {
+            if (request.getFromDate().isAfter(last) || request.getToDate().isBefore(first)) {
+                continue;
+            }
             LocalDate start = request.getFromDate().isBefore(first) ? first : request.getFromDate();
             LocalDate end = request.getToDate().isAfter(last) ? last : request.getToDate();
             BigDecimal fraction = request.getDuration().getDayFraction();

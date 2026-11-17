@@ -36,7 +36,7 @@ import java.util.stream.Stream;
 public class SandwichLeaveEvaluator {
 
     /** How far past the month the far side of a holiday is looked for. */
-    private static final int LOOK_AROUND_DAYS = 10;
+    public static final int LOOK_AROUND_DAYS = 10;
 
     private final DailyAttendanceRepository dailyAttendanceRepository;
     private final LeaveCalculationService leaveCalculationService;

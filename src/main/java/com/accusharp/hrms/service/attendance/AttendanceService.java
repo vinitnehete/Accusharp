@@ -9,11 +9,14 @@ import com.accusharp.hrms.dto.AttendanceRecordResponse;
 import com.accusharp.hrms.dto.DailyAttendanceResponse;
 import com.accusharp.hrms.dto.MonthlyAttendanceResponse;
 import com.accusharp.hrms.entity.AttendancePolicyApplication;
+import com.accusharp.hrms.entity.AttendancePolicyOutcome;
 import com.accusharp.hrms.entity.AttendancePolicyRule;
 import com.accusharp.hrms.entity.AttendanceRule;
+import com.accusharp.hrms.entity.AttendanceSummaryUpload;
 import com.accusharp.hrms.entity.DailyAttendance;
 import com.accusharp.hrms.entity.DeviceLog;
 import com.accusharp.hrms.entity.Employee;
+import com.accusharp.hrms.entity.LeaveRequest;
 import com.accusharp.hrms.entity.MonthlyAttendanceSummary;
 import com.accusharp.hrms.entity.Shift;
 import com.accusharp.hrms.entity.ShiftSchedule;
@@ -22,6 +25,7 @@ import com.accusharp.hrms.enums.AttendanceStatus;
 import com.accusharp.hrms.enums.AuditOutcome;
 import com.accusharp.hrms.enums.PermissionCode;
 import com.accusharp.hrms.exception.BusinessRuleException;
+import com.accusharp.hrms.exception.ConflictException;
 import com.accusharp.hrms.exception.NotFoundException;
 import com.accusharp.hrms.repository.AttendancePolicyApplicationRepository;
 import com.accusharp.hrms.repository.AttendancePolicyOutcomeRepository;
@@ -42,12 +46,16 @@ import com.accusharp.hrms.service.shift.ShiftService;
 import com.accusharp.hrms.service.policy.AttendancePolicyResolver;
 import com.accusharp.hrms.service.policy.WorkPolicyResolver;
 import com.accusharp.hrms.service.policy.MonthPolicyEvaluator;
+import com.accusharp.hrms.service.policy.SandwichLeaveEvaluator;
 import com.accusharp.hrms.service.policy.ResolvedPolicy;
 import com.accusharp.hrms.service.leave.LeaveCalculationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -62,8 +70,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -113,6 +123,9 @@ public class AttendanceService {
     private final AttendancePolicyResolver attendancePolicyResolver;
     private final WorkPolicyResolver workPolicyResolver;
     private final MonthPolicyEvaluator monthPolicyEvaluator;
+    private final SandwichLeaveEvaluator sandwichLeaveEvaluator;
+    private final PlatformTransactionManager transactionManager;
+    private final AttendanceSummaryUploadService summaryUploadService;
     private final AttendancePolicyApplicationRepository policyApplicationRepository;
     private final AttendancePolicyOutcomeRepository policyOutcomeRepository;
 
@@ -122,15 +135,33 @@ public class AttendanceService {
      * Builds the stored attendance for the period from raw punches and the
      * roster. Safe to rerun: locked days are left alone and manual corrections
      * are preserved unless {@code overwriteManual} is set.
+     *
+     * <p>Not one transaction: each employee is generated and committed on their
+     * own, so a run over a whole company holds no long transaction and one
+     * employee that fails costs nobody else their month. Those are returned in
+     * {@code failures}; the answer is still 200.
      */
-    @Transactional
     public AttendanceGenerationResponse generate(AttendanceGenerationRequest request) {
-        assertActorCan(request.getGeneratedBy(), PermissionCode.ATTENDANCE_GENERATE, "Generating attendance");
-
         YearMonth month = request.getMonth();
-        List<Employee> employees = tracked(resolveEmployees(request.getUserIds()), month);
         LocalDate first = month.atDay(1);
         LocalDate last = month.atEndOfMonth();
+
+        // Who the run covers, and whether the caller may run it at all, is decided
+        // once, up front: a refusal here refuses the request, it is not a
+        // per-employee failure.
+        List<String> uploaded = new ArrayList<>();
+        List<GenerationTarget> targets = inTransaction(true, () -> {
+            assertActorCan(request.getGeneratedBy(), PermissionCode.ATTENDANCE_GENERATE, "Generating attendance");
+            List<Employee> tracked = tracked(resolveEmployees(request.getUserIds()), month);
+            // A month given as an uploaded summary is not also generated from punches.
+            uploaded.addAll(summaryUploadService.userIdsWithSummary(
+                    tracked.stream().map(Employee::getUserId).toList(), month));
+            return tracked.stream()
+                    .filter(employee -> !uploaded.contains(employee.getUserId()))
+                    .map(employee -> new GenerationTarget(employee.getId(), employee.getUserId(),
+                            employee.getEmployeeName()))
+                    .toList();
+        });
 
         int generated = 0;
         int unrostered = 0;
@@ -138,20 +169,35 @@ public class AttendanceService {
         int lockedSkipped = 0;
         List<String> withoutRoster = new ArrayList<>();
         List<AttendanceGenerationResponse.DayChange> changes = new ArrayList<>();
+        List<AttendanceGenerationResponse.Failure> failures = new ArrayList<>();
 
-        // The rule and holiday calendar only vary by company, not by employee -
-        // resolved once per distinct company in this batch (in practice exactly
-        // one, the caller's own) instead of once per employee.
         Map<Long, CompanyGenerationContext> contextsByCompany = new HashMap<>();
 
-        for (Employee employee : employees) {
-            Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
-            CompanyGenerationContext context = contextsByCompany.computeIfAbsent(companyId,
-                    id -> resolveCompanyContext(id, first, last));
-
-            GenerationTally tally = generateFor(employee, month, request.getGeneratedBy(),
-                    request.isOverwriteManual(), request.isDryRun(),
-                    request.isIncludeUnrostered(), context);
+        // Each employee in a transaction of their own: generated, rolled up and
+        // committed before the next one starts. One that fails takes back only its
+        // own rows and is reported by name; the run carries on.
+        for (GenerationTarget target : targets) {
+            GenerationTally tally;
+            try {
+                tally = inTransaction(false, () -> {
+                    Employee employee = employeeService.getEntityById(target.id());
+                    Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
+                    CompanyGenerationContext context = contextsByCompany.get(companyId);
+                    if (context == null) {
+                        context = resolveCompanyContext(companyId, first, last);
+                        contextsByCompany.put(companyId, context);
+                    }
+                    return generateFor(employee, month, request.getGeneratedBy(),
+                            request.isOverwriteManual(), request.isDryRun(),
+                            request.isIncludeUnrostered(), context);
+                });
+            } catch (RuntimeException failure) {
+                log.warn("attendance.generate.failed month={} userId={} - nothing saved for this employee",
+                        month, target.userId(), failure);
+                failures.add(new AttendanceGenerationResponse.Failure(
+                        target.userId(), target.employeeName(), reasonFor(failure)));
+                continue;
+            }
 
             generated += tally.generated();
             unrostered += tally.unrosteredGenerated();
@@ -159,13 +205,14 @@ public class AttendanceService {
             lockedSkipped += tally.lockedSkipped();
             changes.addAll(tally.changes());
             if (tally.rosterDays() == 0) {
-                withoutRoster.add(employee.getUserId());
+                withoutRoster.add(target.userId());
             }
         }
 
-        log.info("attendance.generate month={} employees={} generated={} unrostered={} manualPreserved={} "
-                        + "lockedSkipped={} dryRun={}",
-                month, employees.size(), generated, unrostered, manualPreserved, lockedSkipped,
+        int processed = targets.size() - failures.size();
+        log.info("attendance.generate month={} employees={} failed={} generated={} unrostered={} "
+                        + "manualPreserved={} lockedSkipped={} dryRun={}",
+                month, processed, failures.size(), generated, unrostered, manualPreserved, lockedSkipped,
                 request.isDryRun());
         if (unrostered > 0) {
             log.warn("attendance.generate.unrostered month={} days={} employeesWithNoRosterAtAll={} - these days "
@@ -174,8 +221,36 @@ public class AttendanceService {
                     month, unrostered, withoutRoster.size());
         }
 
-        return new AttendanceGenerationResponse(month, employees.size(), generated, unrostered,
-                manualPreserved, lockedSkipped, withoutRoster, request.isDryRun(), changes);
+        return new AttendanceGenerationResponse(month, processed, generated, unrostered,
+                manualPreserved, lockedSkipped, withoutRoster, request.isDryRun(), changes, failures, uploaded);
+    }
+
+    /** One employee of a generation run, by what survives outside the transaction that read them. */
+    private record GenerationTarget(Long id, String userId, String employeeName) {
+    }
+
+    /**
+     * Runs in a transaction of its own, whatever the caller has open, so what it
+     * writes is committed - or taken back - when it returns.
+     */
+    private <T> T inTransaction(boolean readOnly, Supplier<T> work) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        template.setReadOnly(readOnly);
+        return template.execute(status -> work.get());
+    }
+
+    /**
+     * What the person who pressed Generate is told. A rule of the application
+     * speaks for itself; anything else is a defect whose detail belongs in the
+     * log, not on the screen.
+     */
+    private static String reasonFor(RuntimeException failure) {
+        if (failure instanceof BusinessRuleException || failure instanceof NotFoundException
+                || failure instanceof ConflictException) {
+            return failure.getMessage();
+        }
+        return "Unexpected error. Nothing was saved for this employee - ask support to check the server log.";
     }
 
     private CompanyGenerationContext resolveCompanyContext(Long companyId, LocalDate first, LocalDate last) {
@@ -939,7 +1014,7 @@ public class AttendanceService {
         userId = employee.getUserId();
         employeeService.assertManages(userId);
         log.info("attendance.unlock userId={} month={} by={}", userId, month, actorId);
-        int updated = setLocked(userId, month, false);
+        int updated = setLocked(userId, month, false) + summaryUploadService.unlock(userId, month);
         auditService.record("ATTENDANCE_UNLOCK", "DailyAttendance", userId + " " + month,
                 AuditOutcome.SUCCESS, "daysUnlocked=" + updated);
         return updated;
@@ -1018,9 +1093,15 @@ public class AttendanceService {
         employeeService.assertSelfOrManages(userId);
         List<DailyAttendance> stored = storedDays(userId, month);
 
-        MonthlyAttendanceResponse report = stored.isEmpty()
+        // A month kept by hand shows the figures that were uploaded for it, not
+        // a preview from punches that month does not have.
+        Optional<AttendanceSummaryUpload> uploaded = stored.isEmpty()
+                ? summaryUploadService.find(userId, month) : Optional.empty();
+        MonthlyAttendanceResponse report = uploaded.isPresent()
+                ? uploadedMonth(employee, month, uploaded.get())
+                : stored.isEmpty()
                 ? previewMonth(employee, month)
-                : aggregateStored(employee, month, stored);
+                : aggregateStored(employee, month, inputsFor(employee, month, stored));
         return report.withAttendanceTracked(workPolicyResolver.tracksAttendance(employee, month.atEndOfMonth()));
     }
 
@@ -1052,11 +1133,12 @@ public class AttendanceService {
     @Transactional
     public MonthlyAttendanceSummary getGeneratedSummary(Employee employee, YearMonth month) {
         String userId = employee.getUserId();
-        if (storedDays(userId, month).isEmpty()) {
+        List<DailyAttendance> stored = storedDays(userId, month);
+        if (stored.isEmpty()) {
             throw new BusinessRuleException("Attendance has not been generated for " + userId
                     + " for " + month + " - generate and review it before running payroll");
         }
-        return rebuildSummary(employee, month);
+        return rebuildSummary(employee, month, stored);
     }
 
     /**
@@ -1102,10 +1184,59 @@ public class AttendanceService {
      */
     @Transactional
     public List<MonthlyAttendanceSummary> syncSummaries(YearMonth month, List<Employee> employees) {
-        return employees.stream()
-                .filter(employee -> !storedDays(employee.getUserId(), month).isEmpty())
-                .map(employee -> rebuildSummary(employee, month))
-                .toList();
+        if (employees.isEmpty()) {
+            return List.of();
+        }
+        // Everything the rebuild reads, for all of them at once: one statement
+        // per kind of row instead of one per employee. The days and the leave
+        // reach a little past the month because the sandwich rule looks there.
+        LocalDate first = month.atDay(1);
+        LocalDate last = month.atEndOfMonth();
+        LocalDate from = first.minusDays(SandwichLeaveEvaluator.LOOK_AROUND_DAYS);
+        LocalDate to = last.plusDays(SandwichLeaveEvaluator.LOOK_AROUND_DAYS);
+        String monthKey = month.toString();
+        List<String> userIds = employees.stream().map(Employee::getUserId).toList();
+
+        Map<String, List<DailyAttendance>> daysByUser = dailyAttendanceRepository
+                .findAllByUserIdInAndAttendanceDateBetweenOrderByUserIdAscAttendanceDateAsc(userIds, from, to)
+                .stream().collect(Collectors.groupingBy(DailyAttendance::getUserId));
+        Map<String, List<LeaveRequest>> leaveByUser =
+                leaveCalculationService.approvedLeaveByUser(userIds, from, to);
+        Map<String, List<AttendancePolicyApplication>> appliedByUser = policyApplicationRepository
+                .findAllByUserIdInAndAttendanceDateBetween(userIds, first, last)
+                .stream().collect(Collectors.groupingBy(AttendancePolicyApplication::getUserId));
+        Map<String, MonthlyAttendanceSummary> summaryByUser = monthlyAttendanceSummaryRepository
+                .findAllByUserIdInAndMonth(userIds, monthKey)
+                .stream().collect(Collectors.toMap(MonthlyAttendanceSummary::getUserId, Function.identity()));
+        Map<String, List<AttendancePolicyOutcome>> outcomesByUser = policyOutcomeRepository
+                .findAllByUserIdInAndMonth(userIds, monthKey)
+                .stream().collect(Collectors.groupingBy(AttendancePolicyOutcome::getUserId));
+        Map<Long, List<AttendancePolicyRule>> rulesByCompany = new HashMap<>();
+
+        List<MonthlyAttendanceSummary> summaries = new ArrayList<>();
+        for (Employee employee : employees) {
+            String userId = employee.getUserId();
+            List<DailyAttendance> around = daysByUser.getOrDefault(userId, List.of());
+            List<DailyAttendance> stored = around.stream()
+                    .filter(day -> YearMonth.from(day.getAttendanceDate()).equals(month))
+                    .toList();
+            if (stored.isEmpty()) {
+                continue;
+            }
+            List<LeaveRequest> leave = leaveByUser.getOrDefault(userId, List.of());
+            Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
+            MonthInputs inputs = new MonthInputs(stored,
+                    LeaveCalculationService.leaveDaysOf(leave, first, last),
+                    appliedByUser.getOrDefault(userId, List.of()),
+                    rulesByCompany.computeIfAbsent(companyId,
+                            id -> attendancePolicyResolver.loadCompanyRules(id, first)),
+                    adjacentLeaveUnpaid -> sandwichCharge(around,
+                            LeaveCalculationService.leaveDaysOf(leave, from, to), month, adjacentLeaveUnpaid));
+            summaries.add(rebuildSummary(employee, month, inputs,
+                    Optional.ofNullable(summaryByUser.get(userId)),
+                    outcomesByUser.getOrDefault(userId, List.of())));
+        }
+        return summaries;
     }
 
     /**
@@ -1368,6 +1499,16 @@ public class AttendanceService {
         record.setStatus(computed.status());
     }
 
+    private MonthlyAttendanceResponse uploadedMonth(Employee employee, YearMonth month,
+                                                    AttendanceSummaryUpload upload) {
+        MonthlyAttendanceSummary totals = summaryUploadService.toSummary(upload, employee);
+        return new MonthlyAttendanceResponse(employee.getUserId(), employee.getEmployeeName(), month,
+                totals.getWorkingDays(), totals.getPresentDays(), totals.getAbsentDays(), 0,
+                totals.getLeaveDays(), 0, 0, 0, 0, 0, totals.getTotalHours(), totals.getOvertimeHours(),
+                totals.getLopDays(), totals.getPolicyLopDays(), SandwichLeaveEvaluator.Charge.NONE,
+                totals.getCompOffCreditDays(), totals.getPaidDayOffDays(), 0, 0, List.of(), true, List.of());
+    }
+
     private MonthlyAttendanceResponse previewMonth(Employee employee, YearMonth month) {
         LocalDate first = month.atDay(1);
         LocalDate last = month.atEndOfMonth();
@@ -1418,7 +1559,10 @@ public class AttendanceService {
         // punches on a weekly off - those days only exist once generated.
         return aggregate(employee, month, days, workingDates, leaveDays, holidayDays, weekOffDays,
                 latePenalised, compOff.setScale(DAY_SCALE, RoundingMode.HALF_UP),
-                new WeekOffTally(paidDayOff.setScale(DAY_SCALE, RoundingMode.HALF_UP), weekOffWorked, 0));
+                new WeekOffTally(paidDayOff.setScale(DAY_SCALE, RoundingMode.HALF_UP), weekOffWorked, 0),
+                monthRules(employee, month),
+                adjacentLeaveUnpaid -> sandwichLeaveEvaluator.charge(employee.getUserId(), month,
+                        adjacentLeaveUnpaid));
     }
 
     /**
@@ -1426,29 +1570,79 @@ public class AttendanceService {
      * snapshotted flags rather than the status, because working a holiday
      * yields {@code PRESENT} - the day is still a holiday.
      */
-    private MonthlyAttendanceResponse aggregateStored(Employee employee, YearMonth month,
-                                                      List<DailyAttendance> stored) {
+    private MonthlyAttendanceResponse aggregateStored(Employee employee, YearMonth month, MonthInputs inputs) {
+        List<DailyAttendance> stored = inputs.stored();
+        List<AttendancePolicyApplication> applied = inputs.applied();
         return aggregate(employee, month,
                 stored.stream().map(this::toDailyResponse).toList(),
                 workingDatesOf(stored),
-                leaveCalculationService.approvedLeaveDaysInMonth(employee.getUserId(), month),
+                inputs.leaveDays(),
                 stored.stream().filter(DailyAttendance::isHoliday).count(),
                 stored.stream().filter(DailyAttendance::isWeekOff).count(),
-                latePenalisedDates(employee.getUserId(), month),
-                compOffCreditDays(employee.getUserId(), month),
-                new WeekOffTally(paidDayOffDays(employee.getUserId(), month),
+                latePenalisedDates(applied),
+                sumCredit(applied, AttendancePolicyApplication::getCompOffCredit),
+                new WeekOffTally(sumCredit(applied, AttendancePolicyApplication::getPaidDayCredit),
                         stored.stream().filter(DailyAttendance::isWorkedOnWeekOff).count(),
-                        stored.stream().filter(DailyAttendance::isUnrosteredPunchOnWeekOff).count()));
+                        stored.stream().filter(DailyAttendance::isUnrosteredPunchOnWeekOff).count()),
+                inputs.companyRules(), inputs.sandwichCharge());
+    }
+
+    /**
+     * Everything a month's roll-up reads besides the employee: the stored days,
+     * the approved leave, the policy rows (read once - the late days, the comp-off
+     * and the paid-day-off credits all come from them), the company's rules, and
+     * the sandwich rule's answer for a given "adjacent leave is unpaid" setting.
+     * {@link #inputsFor} reads them for one employee; {@link #syncSummaries} reads
+     * them for a whole population in one statement each.
+     */
+    private record MonthInputs(List<DailyAttendance> stored,
+                               Map<LocalDate, LeaveCalculationService.LeaveDay> leaveDays,
+                               List<AttendancePolicyApplication> applied,
+                               List<AttendancePolicyRule> companyRules,
+                               Function<Boolean, SandwichLeaveEvaluator.Charge> sandwichCharge) {
+    }
+
+    private MonthInputs inputsFor(Employee employee, YearMonth month, List<DailyAttendance> stored) {
+        String userId = employee.getUserId();
+        return new MonthInputs(stored,
+                leaveCalculationService.approvedLeaveDaysInMonth(userId, month),
+                policyApplicationRepository.findAllByUserIdAndAttendanceDateBetweenOrderByAttendanceDateAsc(
+                        userId, month.atDay(1), month.atEndOfMonth()),
+                monthRules(employee, month),
+                adjacentLeaveUnpaid -> sandwichLeaveEvaluator.charge(userId, month, adjacentLeaveUnpaid));
+    }
+
+    /** The sandwich rule over days and leave already in hand - what {@code SandwichLeaveEvaluator#charge} reads itself. */
+    private static SandwichLeaveEvaluator.Charge sandwichCharge(
+            List<DailyAttendance> around, Map<LocalDate, LeaveCalculationService.LeaveDay> leave,
+            YearMonth month, boolean adjacentLeaveUnpaid) {
+        return SandwichLeaveEvaluator.charge(around.stream()
+                .map(day -> SandwichLeaveEvaluator.Day.of(day, leave.get(day.getAttendanceDate())))
+                .toList(), month, adjacentLeaveUnpaid);
     }
 
     /** Rolls the stored days up and writes the cached summary. */
     private MonthlyAttendanceSummary rebuildSummary(Employee employee, YearMonth month) {
+        return rebuildSummary(employee, month, storedDays(employee.getUserId(), month));
+    }
+
+    private MonthlyAttendanceSummary rebuildSummary(Employee employee, YearMonth month,
+                                                    List<DailyAttendance> stored) {
+        String monthKey = month.toString();
+        return rebuildSummary(employee, month, inputsFor(employee, month, stored),
+                monthlyAttendanceSummaryRepository.findByUserIdAndMonth(employee.getUserId(), monthKey),
+                policyOutcomeRepository.findAllByUserIdAndMonth(employee.getUserId(), monthKey));
+    }
+
+    /** The same, for a caller that already holds what is stored for the month. */
+    private MonthlyAttendanceSummary rebuildSummary(Employee employee, YearMonth month, MonthInputs inputs,
+                                                    Optional<MonthlyAttendanceSummary> storedSummary,
+                                                    List<AttendancePolicyOutcome> storedOutcomes) {
         String userId = employee.getUserId();
-        MonthlyAttendanceResponse rolled = aggregateStored(employee, month, storedDays(userId, month));
+        MonthlyAttendanceResponse rolled = aggregateStored(employee, month, inputs);
 
         String monthKey = month.toString();
-        MonthlyAttendanceSummary summary = monthlyAttendanceSummaryRepository
-                .findByUserIdAndMonth(userId, monthKey)
+        MonthlyAttendanceSummary summary = storedSummary
                 .orElseGet(() -> MonthlyAttendanceSummary.builder().userId(userId).month(monthKey).build());
 
         summary.setWorkingDays(rolled.workingDays());
@@ -1474,8 +1668,10 @@ public class AttendanceService {
         // Replaced wholesale, never merged: the outcomes are derived from a
         // replay that starts at a zero accumulator, so a rebuild must leave
         // exactly what this replay concluded and nothing from the last one.
-        policyOutcomeRepository.deleteByUserIdAndMonth(userId, monthKey);
-        if (!rolled.policyOutcomes().isEmpty()) {
+        // Left alone when the replay concluded the same thing again, which is
+        // every rebuild but the one after something actually changed.
+        if (!sameOutcomes(storedOutcomes, rolled.policyOutcomes())) {
+            policyOutcomeRepository.deleteAllInBatch(storedOutcomes);
             policyOutcomeRepository.saveAll(rolled.policyOutcomes());
         }
 
@@ -1498,7 +1694,9 @@ public class AttendanceService {
                                                 long holidayDays, long weekOffDays,
                                                 Set<LocalDate> latePenalisedDates,
                                                 BigDecimal compOffCreditDays,
-                                                WeekOffTally weekOffTally) {
+                                                WeekOffTally weekOffTally,
+                                                List<AttendancePolicyRule> companyRules,
+                                                Function<Boolean, SandwichLeaveEvaluator.Charge> sandwichCharge) {
 
         long workingDays = workingDates.size();
 
@@ -1543,7 +1741,7 @@ public class AttendanceService {
         // disagree with the summary payroll pays from, by exactly the penalty.
         MonthPolicyEvaluator.MonthPolicyResult policyResult = monthPolicyEvaluator.apply(
                 employee.getUserId(), month, days, workingDates, latePenalisedDates,
-                monthPolicyFor(employee, month));
+                attendancePolicyResolver.resolve(companyRules, employee, month.atDay(1)), sandwichCharge);
 
         // Clamped to working days - a slip reading "22 working days, 31 LOP
         // days" is not something to print - except holidays a sandwich rule
@@ -1573,55 +1771,44 @@ public class AttendanceService {
      * employee in one sentence: the budget for September was the one set before
      * September began.
      */
-    private ResolvedPolicy monthPolicyFor(Employee employee, YearMonth month) {
+    private List<AttendancePolicyRule> monthRules(Employee employee, YearMonth month) {
         Long companyId = employee.getCompany() == null ? null : employee.getCompany().getId();
-        LocalDate firstOfMonth = month.atDay(1);
-        return attendancePolicyResolver.resolve(
-                attendancePolicyResolver.loadCompanyRules(companyId, firstOfMonth),
-                employee, firstOfMonth);
+        return attendancePolicyResolver.loadCompanyRules(companyId, month.atDay(1));
     }
 
     /**
-     * Days of pay a {@code DAY_OFF_WORK = PAID_DAY} rule credited, read back off
-     * the stored trace exactly as comp-off is - so the summary resync every
-     * report runs first cannot quietly take the day back.
+     * A credit summed off the month's stored policy rows - the comp-off days and
+     * the paid days a {@code DAY_OFF_WORK} rule gave. Read back from the stored
+     * trace so a summary rebuild cannot quietly take a credited day back.
      */
-    private BigDecimal paidDayOffDays(String userId, YearMonth month) {
-        return policyApplicationRepository
-                .findAllByUserIdAndAttendanceDateBetweenOrderByAttendanceDateAsc(
-                        userId, month.atDay(1), month.atEndOfMonth())
-                .stream()
-                .map(AttendancePolicyApplication::getPaidDayCredit)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .setScale(DAY_SCALE, RoundingMode.HALF_UP);
-    }
-
-    /** Comp-off days the month's stored days earned under a {@code DAY_OFF_WORK} rule. */
-    private BigDecimal compOffCreditDays(String userId, YearMonth month) {
-        return policyApplicationRepository
-                .findAllByUserIdAndAttendanceDateBetweenOrderByAttendanceDateAsc(
-                        userId, month.atDay(1), month.atEndOfMonth())
-                .stream()
-                .map(AttendancePolicyApplication::getCompOffCredit)
+    private BigDecimal sumCredit(List<AttendancePolicyApplication> applied,
+                                 Function<AttendancePolicyApplication, BigDecimal> credit) {
+        return applied.stream()
+                .map(credit)
                 .filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .setScale(DAY_SCALE, RoundingMode.HALF_UP);
     }
 
     /**
-     * Days a {@code LATE_ARRIVAL} rule already downgraded, read off the stored
-     * trace. Excluded from the late-mark count so one late arrival is never
-     * charged twice - see {@link MonthPolicyEvaluator#apply}.
+     * Days a {@code LATE_ARRIVAL} rule already downgraded. Excluded from the
+     * late-mark count so one late arrival is never charged twice - see
+     * {@link MonthPolicyEvaluator#apply}.
      */
-    private Set<LocalDate> latePenalisedDates(String userId, YearMonth month) {
-        return policyApplicationRepository
-                .findAllByUserIdAndAttendanceDateBetweenOrderByAttendanceDateAsc(
-                        userId, month.atDay(1), month.atEndOfMonth())
-                .stream()
+    private Set<LocalDate> latePenalisedDates(List<AttendancePolicyApplication> applied) {
+        return applied.stream()
                 .filter(row -> row.getRuleType() == com.accusharp.hrms.enums.RuleType.LATE_ARRIVAL)
                 .map(AttendancePolicyApplication::getAttendanceDate)
                 .collect(Collectors.toSet());
+    }
+
+    /** Whether two sets of outcome rows say the same thing, whatever their ids and order. */
+    private static boolean sameOutcomes(List<AttendancePolicyOutcome> stored, List<AttendancePolicyOutcome> rolled) {
+        Function<AttendancePolicyOutcome, String> said = outcome -> outcome.getRuleId() + "|"
+                + outcome.getRuleType() + "|" + outcome.getRuleVersion() + "|" + outcome.getScope() + "|"
+                + outcome.getScopeRef() + "|" + outcome.getLopDays().stripTrailingZeros().toPlainString() + "|"
+                + outcome.getExplanation();
+        return stored.stream().map(said).sorted().toList().equals(rolled.stream().map(said).sorted().toList());
     }
 
     private List<DailyAttendance> storedDays(String userId, YearMonth month) {

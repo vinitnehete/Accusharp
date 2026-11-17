@@ -1,18 +1,24 @@
 package com.accusharp.hrms.service.payroll;
 
 import com.accusharp.hrms.dto.SalarySlipResponse;
+import com.accusharp.hrms.entity.Employee;
 import com.accusharp.hrms.entity.Payroll;
+import com.accusharp.hrms.repository.CompanyLogoRepository;
+import com.accusharp.hrms.service.EmployeeService;
 import com.accusharp.hrms.util.AmountInWords;
 import com.accusharp.hrms.util.CsvSanitizer;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.thymeleaf.TemplateEngine;
+import org.thymeleaf.context.Context;
 
 import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 
@@ -30,6 +36,9 @@ public class SalarySlipService {
                     .withZone(java.time.ZoneId.systemDefault());
 
     private final PayrollService payrollService;
+    private final EmployeeService employeeService;
+    private final CompanyLogoRepository companyLogoRepository;
+    private final TemplateEngine templateEngine;
 
     @Transactional(readOnly = true)
     public SalarySlipResponse getSlip(String employeeId, int month, int year) {
@@ -130,77 +139,55 @@ public class SalarySlipService {
     }
 
     /**
-     * Print-ready slip. Self-contained HTML so it can be opened, printed or
-     * saved as PDF from any browser without a server-side PDF dependency.
+     * Print-ready slip. Self-contained HTML - the company's logo included, as a
+     * data: URL - so it can be opened, printed or saved as PDF from any browser
+     * without a server-side PDF dependency. The layout is the Thymeleaf template
+     * {@code templates/salary-slip.html}; this method only hands it the figures.
      */
     @Transactional(readOnly = true)
     public String renderHtml(String employeeId, int month, int year) {
         SalarySlipResponse slip = getSlip(employeeId, month, year);
-        StringBuilder html = new StringBuilder(4096);
-
-        html.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
-                .append("<title>Salary Slip - ").append(escape(slip.employeeName()))
-                .append(" - ").append(escape(slip.period())).append("</title><style>")
-                .append("body{font-family:Arial,Helvetica,sans-serif;margin:24px;color:#222}")
-                .append("h1{font-size:18px;margin:0 0 4px}h2{font-size:13px;margin:18px 0 6px}")
-                .append(".muted{color:#666;font-size:12px}")
-                .append("table{border-collapse:collapse;width:100%;margin-top:6px;font-size:12px}")
-                .append("th,td{border:1px solid #ccc;padding:6px 8px;text-align:left}")
-                .append("th{background:#f2f2f2}td.amt{text-align:right}")
-                .append(".net{margin-top:14px;font-size:14px;font-weight:bold}")
-                .append("@media print{body{margin:0}}")
-                .append("</style></head><body>");
-
-        html.append("<h1>").append(escape(orDash(slip.companyName()))).append("</h1>")
-                .append("<div class=\"muted\">Salary Slip for ").append(escape(slip.period()))
-                .append(" &middot; revision ").append(slip.revision())
-                .append(" &middot; generated ").append(GENERATED_AT.format(slip.generatedAt()))
-                .append("</div>");
-
-        html.append("<h2>Employee</h2><table>")
-                .append(row("Employee ID", slip.employeeId()))
-                .append(row("Employee Code", slip.employeeCode()))
-                .append(row("Name", slip.employeeName()))
-                .append(row("Department", slip.departmentName()))
-                .append(row("Designation", slip.designationName()))
-                .append("</table>");
-
         SalarySlipResponse.AttendanceSummary a = slip.attendance();
-        html.append("<h2>Attendance</h2><table>")
-                .append(row("Days in Month", String.valueOf(a.daysInMonth())))
-                .append(row("Working Days", String.valueOf(a.workingDays())))
-                .append(row("Present Days", String.valueOf(a.presentDays())))
-                .append(row("Paid Leave Days", String.valueOf(a.paidLeaveDays())))
-                .append(row("LOP Days", String.valueOf(a.lopDays())))
-                .append(row("Payable Days", String.valueOf(a.payableDays())))
-                .append(row("Total Hours", String.valueOf(a.totalHours())))
-                .append(row("Overtime Hours", String.valueOf(a.overtimeHours())))
-                .append("</table>");
 
-        html.append("<h2>Earnings</h2>").append(amountTable(slip.earnings(), "Total Earnings",
-                slip.totalEarnings()));
-        html.append("<h2>Deductions</h2>").append(amountTable(slip.deductions(), "Total Deductions",
-                slip.totalDeductions()));
+        Context context = new Context(Locale.ENGLISH);
+        context.setVariable("slip", slip);
+        context.setVariable("logo", logoOf(employeeId));
+        context.setVariable("generatedAt", GENERATED_AT.format(slip.generatedAt()));
+        context.setVariable("employee", List.of(
+                new Row("Employee ID", orDash(slip.employeeId())),
+                new Row("Employee Code", orDash(slip.employeeCode())),
+                new Row("Name", orDash(slip.employeeName())),
+                new Row("Department", orDash(slip.departmentName())),
+                new Row("Designation", orDash(slip.designationName()))));
+        context.setVariable("attendance", List.of(
+                new Row("Days in Month", String.valueOf(a.daysInMonth())),
+                new Row("Working Days", String.valueOf(a.workingDays())),
+                new Row("Present Days", String.valueOf(a.presentDays())),
+                new Row("Paid Leave Days", String.valueOf(a.paidLeaveDays())),
+                new Row("LOP Days", String.valueOf(a.lopDays())),
+                new Row("Payable Days", String.valueOf(a.payableDays())),
+                new Row("Total Hours", String.valueOf(a.totalHours())),
+                new Row("Overtime Hours", String.valueOf(a.overtimeHours()))));
+        return templateEngine.process("salary-slip", context);
+    }
 
-        if (!slip.recoveryBalances().isEmpty()) {
-            html.append("<h2>Loans &amp; Recoveries</h2><table>")
-                    .append("<tr><th>Type</th><th>Opening Balance</th><th>Recovered</th><th>Balance</th></tr>");
-            for (SalarySlipResponse.RecoveryBalance balance : slip.recoveryBalances()) {
-                html.append("<tr><td>").append(escape(balance.label()))
-                        .append("</td><td class=\"amt\">").append(orZero(balance.openingBalance()))
-                        .append("</td><td class=\"amt\">").append(orZero(balance.recovered()))
-                        .append("</td><td class=\"amt\">").append(orZero(balance.closingBalance()))
-                        .append("</td></tr>");
-            }
-            html.append("</table>");
+    /** One label and its value on the printed slip. */
+    public record Row(String label, String value) {
+    }
+
+    /**
+     * The logo of the employee's company as a data: URL, or null when the company
+     * has none. The caller has already been allowed to read this employee's slip.
+     */
+    private String logoOf(String employeeId) {
+        Employee employee = employeeService.getEntityByUserId(employeeId);
+        if (employee.getCompany() == null) {
+            return null;
         }
-
-        html.append("<div class=\"net\">Net Salary: ").append(slip.netSalary()).append("</div>")
-                .append("<div class=\"muted\">").append(escape(slip.netSalaryInWords())).append("</div>")
-                .append("<p class=\"muted\">This is a system generated salary slip.</p>")
-                .append("</body></html>");
-
-        return html.toString();
+        return companyLogoRepository.findById(employee.getCompany().getId())
+                .map(logo -> "data:" + logo.getContentType() + ";base64,"
+                        + Base64.getEncoder().encodeToString(logo.getData()))
+                .orElse(null);
     }
 
     /** Spreadsheet-friendly export of a whole period. */
@@ -241,27 +228,8 @@ public class SalarySlipService {
         return period.getMonth().getDisplayName(TextStyle.FULL, Locale.ENGLISH) + " " + period.getYear();
     }
 
-    private String amountTable(List<SalarySlipResponse.Line> lines, String totalLabel, BigDecimal total) {
-        StringBuilder table = new StringBuilder("<table><tr><th>Component</th><th>Amount</th></tr>");
-        for (SalarySlipResponse.Line line : lines) {
-            table.append("<tr><td>").append(escape(line.label())).append("</td><td class=\"amt\">")
-                    .append(line.amount()).append("</td></tr>");
-        }
-        table.append("<tr><th>").append(escape(totalLabel)).append("</th><th class=\"amt\">")
-                .append(total).append("</th></tr></table>");
-        return table.toString();
-    }
-
-    private String row(String label, String value) {
-        return "<tr><td>" + escape(label) + "</td><td>" + escape(orDash(value)) + "</td></tr>";
-    }
-
     private String orDash(String value) {
         return value == null || value.isBlank() ? "-" : value;
-    }
-
-    private String orZero(BigDecimal value) {
-        return value == null ? "0.00" : value.toPlainString();
     }
 
     private String csvCell(String value) {
@@ -272,10 +240,4 @@ public class SalarySlipService {
         return cleaned.contains(",") ? "\"" + cleaned + "\"" : cleaned;
     }
 
-    private String escape(String value) {
-        if (value == null) {
-            return "";
-        }
-        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
-    }
 }

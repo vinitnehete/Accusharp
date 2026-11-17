@@ -17,6 +17,7 @@ import com.accusharp.hrms.repository.CustomRolePermissionRepository;
 import com.accusharp.hrms.repository.CustomRoleRepository;
 import com.accusharp.hrms.repository.EmployeeCustomRoleRepository;
 import com.accusharp.hrms.repository.PermissionRepository;
+import com.accusharp.hrms.security.AuthorizationService;
 import com.accusharp.hrms.security.TenantContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -59,6 +60,7 @@ public class CustomRoleService {
     private final EmployeeService employeeService;
     private final TenantContext tenantContext;
     private final AuditService auditService;
+    private final AuthorizationService authorizationService;
 
     @Transactional
     public CustomRoleResponse create(CustomRoleRequest request) {
@@ -127,6 +129,7 @@ public class CustomRoleService {
         // Built from the saved list rather than role.getGrantedPermissions(): the
         // removals above are not flushed yet, so lazily loading that collection now
         // could still return the grants just taken away.
+        authorizationService.forgetCustomRoleCodes();
         return toResponse(role, permissions.stream().map(Permission::getCode).collect(Collectors.toSet()));
     }
 
@@ -138,6 +141,7 @@ public class CustomRoleService {
             employeeCustomRoleRepository.save(
                     EmployeeCustomRole.builder().employee(employee).customRole(role).build());
         }
+        authorizationService.forgetCustomRoleCodes();
         auditService.record("CUSTOM_ROLE_ASSIGN", "CustomRole", role.getName(), AuditOutcome.SUCCESS,
                 "userId=" + userId);
     }
@@ -148,6 +152,7 @@ public class CustomRoleService {
         Employee employee = employeeService.getEntityByUserId(userId);
         employeeCustomRoleRepository.findByEmployeeIdAndCustomRoleId(employee.getId(), id)
                 .ifPresent(employeeCustomRoleRepository::delete);
+        authorizationService.forgetCustomRoleCodes();
         auditService.record("CUSTOM_ROLE_UNASSIGN", "CustomRole", role.getName(), AuditOutcome.SUCCESS,
                 "userId=" + userId);
     }
@@ -166,6 +171,7 @@ public class CustomRoleService {
         employeeCustomRoleRepository.deleteByCustomRoleId(id);
         customRolePermissionRepository.deleteByCustomRoleId(id);
         customRoleRepository.delete(role);
+        authorizationService.forgetCustomRoleCodes();
         auditService.record("CUSTOM_ROLE_DELETE", "CustomRole", role.getName(), AuditOutcome.SUCCESS, null);
     }
 

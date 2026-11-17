@@ -52,8 +52,7 @@ public class ReportService {
         Map<String, Employee> employees = activeEmployeesByUserId();
         Map<Long, String> departmentNames = departmentNamesFor(employees.values());
 
-        return monthlyAttendanceSummaryRepository.findAllByMonth(month.toString()).stream()
-                .filter(summary -> employees.containsKey(summary.getUserId()))
+        return summariesOf(employees, month).stream()
                 .sorted(Comparator.comparing(MonthlyAttendanceSummary::getUserId))
                 .map(summary -> {
                     Employee employee = employees.get(summary.getUserId());
@@ -125,7 +124,8 @@ public class ReportService {
     public List<ReportDtos.LeaveBalanceRow> leaveBalanceReport(int year) {
         Map<String, Employee> employees = activeEmployeesByUserId();
         Map<String, List<LeaveBalance>> byUser = new HashMap<>();
-        leaveBalanceRepository.findAllByLeaveYear(year)
+        (employees.isEmpty() ? List.<LeaveBalance>of()
+                : leaveBalanceRepository.findAllByUserIdInAndLeaveYear(employees.keySet(), year))
                 .forEach(balance -> byUser.computeIfAbsent(balance.getUserId(), key -> new java.util.ArrayList<>())
                         .add(balance));
 
@@ -233,8 +233,7 @@ public class ReportService {
         attendanceService.syncSummaries(month);
         Map<String, Employee> employees = activeEmployeesByUserId();
 
-        return monthlyAttendanceSummaryRepository.findAllByMonth(month.toString()).stream()
-                .filter(summary -> employees.containsKey(summary.getUserId()))
+        return summariesOf(employees, month).stream()
                 .filter(filter)
                 .map(summary -> new ReportDtos.ExceptionRow(
                         summary.getUserId(),
@@ -242,6 +241,12 @@ public class ReportService {
                         month.atEndOfMonth(),
                         detail.apply(summary)))
                 .toList();
+    }
+
+    /** These employees' summaries for the month - asked for by employee, so no other company's rows are read. */
+    private List<MonthlyAttendanceSummary> summariesOf(Map<String, Employee> employees, YearMonth month) {
+        return employees.isEmpty() ? List.of()
+                : monthlyAttendanceSummaryRepository.findAllByUserIdInAndMonth(employees.keySet(), month.toString());
     }
 
     private Map<String, Employee> activeEmployeesByUserId() {

@@ -712,6 +712,20 @@ curl -X POST http://localhost:8080/api/attendance/generate -H 'Content-Type: app
 ```
 
 Omit `userIds` to run the whole company. This writes one row per rostered day.
+
+Each employee is generated and saved on their own. If one fails, the others are still
+saved and the answer is still `200`; the one that failed is listed, with nothing written
+for them:
+
+```json
+{ "employeesProcessed": 59, "daysGenerated": 1770,
+  "failures": [ { "userId": "EMP014", "employeeName": "Asha Patil",
+                  "reason": "Unexpected error. Nothing was saved for this employee - ask support to check the server log." } ] }
+```
+
+`employeesProcessed` counts only the ones that succeeded. Fix the cause and generate again
+with `userIds` set to the failed ones. A caller without the permission, or a `userId` the
+caller may not manage, still refuses the whole request (400 / 404) as before.
 Review them, provenance included:
 
 ```bash
@@ -797,6 +811,103 @@ Punches themselves stay read-only: a correction is recorded on the generated day
 next to the original device reading, never by rewriting `device_logs`.
 
 ---
+
+### Attendance kept by hand: one line per employee per month
+
+For a company, or a group of employees, whose muster is kept on paper or in a spreadsheet.
+Instead of punches and generated days, give the month's totals; payroll for that month is
+run from them.
+
+```bash
+# one employee
+curl -X POST http://localhost:8080/api/attendance/summary-upload -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"userId":"EMP001","month":"2026-09","daysInMonth":30,"presentDays":22,"sickLeaveDays":1,"earnedLeaveDays":1}'
+
+# many, from a CSV - the month is given once for the file
+curl -X POST "http://localhost:8080/api/attendance/summary-upload/csv?month=2026-09" -H "Authorization: Bearer $TOKEN" -F "file=@summary.csv;type=text/csv"
+
+# what is stored for a month; remove one employee's month
+curl "http://localhost:8080/api/attendance/summary-upload?month=2026-09" -H "Authorization: Bearer $TOKEN"
+curl -X DELETE "http://localhost:8080/api/attendance/summary-upload/EMP001?month=2026-09" -H "Authorization: Bearer $TOKEN"
+```
+
+CSV header: `userId,daysInMonth,presentDays,casualLeave,sickLeave,earnedLeave,totalHours,overtimeHours,remarks`.
+Only `userId` and `presentDays` are required; an empty day count is zero. Template:
+`Templates Bulk Upload/attendance-monthly-summary-template.csv`.
+
+- `presentDays` is days **actually worked** - not weekly offs, holidays or leave.
+- **There is no absent-days column.** Absent days are worked out the way generated attendance
+  works them out: **working days - present days - leave days**, where working days are the days
+  of the month the employee was on the books, less their weekly offs (the weekly off on the
+  employee record; Sunday when none is set) and less the mandatory holidays on the Holidays
+  screen. This is worked out again when payroll runs, so a holiday added after the upload
+  counts. Someone who worked on a weekly off simply has no absent days.
+- `daysInMonth` is optional and only checked: it must be the real length of the month, which
+  catches a sheet filled in for another month. An `absentDays` column in an older file is
+  ignored.
+
+| Who | What to give | How it is paid |
+|---|---|---|
+| Monthly salary (permanent and the like) | present, CL, SL, EL days; `overtimeHours` if the employee is overtime-eligible | The absent days worked out above are loss of pay. Payable days = days in the month - absent days. Weekly offs and holidays are not entered; they are paid with the month. OT allowance = `overtimeHours` x the employee's hourly rate x the rule's overtime multiplier, the same as generated overtime |
+| Day-wise (paid per attended day) | present days and `totalHours` (required). Do **not** count holidays or leave in either | Payable days = present days, capped at the monthly base (26). Overtime hours = `totalHours` - present days (capped at 26) x standard hours a day (8), plus paid leave days x 8, plus the month's mandatory holidays from the Holidays screen x 8 (not one on the employee's own weekly off, not outside joining/leaving dates). A worker who is **not** overtime-eligible gets each holiday as one more payable day instead, since overtime would pay them nothing |
+
+Worked examples, September 2026 (30 days, four Sundays, so 26 working days with no holiday):
+
+| Employee | Row | Result |
+|---|---|---|
+| Permanent, gross 30,000 (Basic+DA 15,000) | present 22, SL 1, EL 1 | absent 26 - 22 - 2 = 2, LOP 2, paid leave 2, payable 28 of 30, Basic+DA earned 14,000.00; SL and EL balances each go down by 1 |
+| Permanent, same | present 26, nothing else | absent 0, LOP 0, payable 30, Basic+DA 15,000.00 |
+| Permanent, same, a mandatory holiday on the 10th (25 working days) | present 21, SL 1, EL 1 | absent 25 - 21 - 2 = 2, LOP 2, payable 28 |
+| Permanent, same, the holiday added after the upload | present 24 | absent 2 when uploaded; when payroll runs, 25 - 24 = 1, LOP 1, payable 29 |
+| Permanent, same, worked one Sunday | present 26, SL 1 | absent 0, LOP 0, paid leave 1, payable 30 |
+| Permanent, overtime-eligible, same gross | present 26, overtimeHours 10 | payable 30, overtime 10 hours, OT allowance = 10 x hourly rate |
+| Day-wise, gross 20,800 (800 a day, 100 an hour) | present 20, hours 170 | payable 20, overtime 170 - 160 = 10 hours, OT allowance 1,000.00, Basic+DA 10,400 x 20 / 26 = 8,000.00 |
+| Day-wise, same | present 28, hours 230 | payable 26 (the cap), overtime 230 - 208 = 22 hours |
+| Day-wise, same | present 20, hours 150 | payable 20, overtime 0 |
+| Day-wise, same, one mandatory holiday in the month | present 20, hours 170 | payable 20, Basic+DA 8,000.00; overtime 170 - 160 = 10, plus 8 for the holiday = 18 hours = 1,800.00 |
+| Day-wise, gross 65,165, October 2026 with 2 October a holiday | present 23, SL 3, hours 237.28 | payable 23; overtime 237.28 - 184 = 53.28, plus 3 SL x 8 = 24, plus the holiday 8 = 85.28 hours x 313.29 = 26,717.37; salary structure 57,645.96 |
+| Day-wise, same, not overtime-eligible | present 23, SL 3, hours 237.28 | payable 24 (the holiday as a day), salary structure 60,152.32, no overtime |
+
+An uploaded month is paid exactly as the same month would be if it were generated from
+punches - checked figure by figure in `UploadedSummaryMatchesGeneratedTest`.
+
+Rules:
+
+- **One source per employee per month.** A month that already has generated days is refused
+  (409). `POST /attendance/generate` leaves an employee with an uploaded month alone and
+  lists them in `employeesWithUploadedSummary`.
+- **Leave in the row is leave taken.** CL, SL and EL days come off the balance; a row asking
+  for more than the balance holds is refused. Sending the month again changes the balance by
+  the difference only. Removing the row gives the days back.
+- **Refused figures:** negative days; days not in half-day steps; present + leave more than
+  the days in the month; `daysInMonth` that is not the month's real length; `totalHours` missing for a day-wise employee, or more than
+  24 hours a present day; `overtimeHours` for an employee who is not overtime-eligible (it
+  would not be paid) or for a day-wise employee (theirs comes from `totalHours`).
+- **Payroll locks the row.** `POST /attendance/{userId}/unlock?month=` reopens it; upload
+  again, then regenerate payroll (a new revision).
+- The payroll row carries `attendanceSource: "UPLOADED_SUMMARY"`.
+- **Where the leave shows.** The leave in a summary has a month but no dates, so it is not a
+  leave request and is not in `GET /leaves/employee/{userId}` (what the phone app reads).
+  It is listed separately by `GET /api/leaves/monthly-summary?userId=EMP001` (one person's
+  history) or `?fromDate=2026-10-01&toDate=2026-10-31` (everyone the caller may see, for
+  the calendar): one entry per employee, month and leave type -
+  `{userId, employeeName, month, leaveType, days, locked}`. Same permission and reach as
+  the leave history (`LEAVE_READ`; someone you may not see answers 404).
+- Permission: `ATTENDANCE_CORRECT` to upload or remove, `ATTENDANCE_READ` to list. Nobody
+  uploads their own month; another company's employee answers 404.
+
+**Assumed - confirm with your CA / client:**
+
+1. *(Decided 17 November 2026.)* A day-wise worker's mandatory holidays are read from the
+   Holidays screen automatically, so a holiday must **not** be counted in `presentDays`, or it
+   is paid twice. For an overtime-eligible worker each holiday is paid as 8 overtime hours,
+   like their paid leave, and the salary structure stays at the days actually worked. This is
+   the same for generated attendance. A worker who is not overtime-eligible gets the holiday
+   as a payable day.
+2. *(Decided 17 November 2026: added.)* A permanent, overtime-eligible employee's overtime
+   is the `overtimeHours` typed in the row. Nothing checks it against hours worked - there
+   are none in the row to check against.
+3. Earned leave accrual for the month is worked out from the uploaded present days, by the
+   same leave rule as before.
 
 ## 7. Leave
 
@@ -1204,11 +1315,18 @@ statement shows it plainly - `ISSUE`, `REPAYMENT`, `REVERSAL`, `REPAYMENT`.
 
 ### Print-ready
 
-Open in a browser, then print or save as PDF:
+`GET /api/salary-slips/{employeeId}/print?month=9&year=2026` returns the slip as one
+self-contained HTML page, with the company's logo at the top when the company has one.
+It needs the bearer token like every other call, so it cannot be opened by typing the
+address into a browser; the web app fetches it and opens it in a new tab, from where the
+browser prints or saves it as PDF.
 
+```bash
+curl "http://localhost:8080/api/salary-slips/EMP001/print?month=9&year=2026" -H "Authorization: Bearer $TOKEN" -o slip.html
 ```
-http://localhost:8080/api/salary-slips/EMP001/print?month=9&year=2026
-```
+
+The layout is a Thymeleaf template, `src/main/resources/templates/salary-slip.html`.
+Change the look there; the figures come from `SalarySlipService`.
 
 ### JSON
 
@@ -1359,10 +1477,10 @@ calendar day.
 | Contractors | `/api/contractors` - labour contractors, the workforce they deploy, that workforce's attendance and the reports sent back to them. See [section 11.1](#111-contractor-attendance-reports) |
 | Shift master | `/api/shifts` |
 | Shift scheduling | `/api/shift-schedules` (`POST /bulk/varied`, `POST /bulk/csv` - per-employee shift, unlike `/bulk`'s one-shift-for-all; `GET /{userId}?includeUsual=true` - one roster with the usual shift filled in) |
-| Attendance | `/api/attendance` (`POST /generate`, `GET /{userId}/records`, `PUT /{userId}/{date}`, `POST /{userId}/unlock`, `POST /bulk-upload` and `POST /bulk-upload/csv` - declare days with no punch times) |
+| Attendance | `/api/attendance` (`POST /generate`, `GET /{userId}/records`, `PUT /{userId}/{date}`, `POST /{userId}/unlock`, `POST /bulk-upload` and `POST /bulk-upload/csv` - declare days with no punch times; `POST /summary-upload`, `POST /summary-upload/csv?month=`, `GET /summary-upload?month=`, `DELETE /summary-upload/{userId}?month=` - attendance kept by hand, one line of totals per employee per month) |
 | Attendance rules | `/api/attendance-rules` |
 | Holidays | `/api/holidays` |
-| Leave | `/api/leaves` (`POST /hr-create` - HR-direct already-approved entry; `POST /bulk-import` - its CSV bulk variant). Every response carries `approvalFlow`: `SUPERVISOR_THEN_HR`, `HR_ONLY` or `AUTO_APPROVE` |
+| Leave | `/api/leaves` (`GET /monthly-summary` - leave entered in monthly attendance summaries, undated) (`POST /hr-create` - HR-direct already-approved entry; `POST /bulk-import` - its CSV bulk variant). Every response carries `approvalFlow`: `SUPERVISOR_THEN_HR`, `HR_ONLY` or `AUTO_APPROVE` |
 | Leave balances | `/api/leave-balances` |
 | Salary rules | `/api/salary-rules` |
 | Payroll | `/api/payroll` (`POST /bulk-generate` - CSV bulk run; `GET /debug` - full per-employee breakdown with live drift flags) |

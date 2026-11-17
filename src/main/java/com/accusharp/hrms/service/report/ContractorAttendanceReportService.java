@@ -226,7 +226,8 @@ public class ContractorAttendanceReportService {
         attendanceService.syncSummaries(month, workers);
 
         Map<String, MonthlyAttendanceSummary> byUserId = new HashMap<>();
-        summaryRepository.findAllByMonth(month.toString())
+        summaryRepository.findAllByUserIdInAndMonth(
+                        workers.stream().map(Employee::getUserId).toList(), month.toString())
                 .forEach(summary -> byUserId.put(summary.getUserId(), summary));
         return byUserId;
     }

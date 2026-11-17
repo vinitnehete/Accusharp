@@ -44,7 +44,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -680,6 +682,27 @@ public class EmployeeService {
                 .orElseGet(() -> employeeRepository.findAll().stream()
                         .filter(employee -> !employee.isContractorWorker())
                         .toList()));
+    }
+
+    /**
+     * Every employee record the caller may open, by userId - the list form of
+     * {@link #assertSelfOrManages}, and the starting point of any list that is
+     * not asked for by employee (leave by status, the leave calendar): read these
+     * people's rows, never everybody's rows filtered afterwards.
+     *
+     * <p>Wider than {@link #getVisibleEntities()} on purpose: a contractor's
+     * worker and the admin login are included, because the question here is
+     * "whose rows may this caller see", exactly as {@link #getEntityByUserId}
+     * plus {@link #assertSelfOrManages} answer it for one person.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Employee> getReachableByUserId() {
+        List<Employee> company = tenantContext.currentCompanyId()
+                .map(employeeRepository::findByCompanyId)
+                .orElseGet(employeeRepository::findAll);
+        Map<String, Employee> byUserId = new LinkedHashMap<>();
+        visibleToCaller(company).forEach(employee -> byUserId.put(employee.getUserId(), employee));
+        return byUserId;
     }
 
     /** Drops the admin login: a company account is not part of the staff every process here runs over. */

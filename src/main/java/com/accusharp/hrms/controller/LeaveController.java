@@ -5,9 +5,11 @@ import com.accusharp.hrms.dto.LeaveDecisionRequest;
 import com.accusharp.hrms.dto.LeaveHrDirectRequest;
 import com.accusharp.hrms.dto.LeaveRequestPayload;
 import com.accusharp.hrms.dto.LeaveResponse;
+import com.accusharp.hrms.dto.SummaryLeaveResponse;
 import com.accusharp.hrms.enums.LeaveStatus;
 import com.accusharp.hrms.security.UserPrincipal;
 import com.accusharp.hrms.service.leave.LeaveService;
+import com.accusharp.hrms.service.attendance.AttendanceSummaryUploadService;
 import com.accusharp.hrms.util.LeaveCsvParser;
 import com.accusharp.hrms.util.ParsedCsvRow;
 import jakarta.validation.Valid;
@@ -39,6 +41,7 @@ import java.util.List;
 public class LeaveController {
 
     private final LeaveService leaveService;
+    private final AttendanceSummaryUploadService summaryUploadService;
 
     @PreAuthorize("@authz.can('LEAVE_APPLY')")
     @PostMapping
@@ -142,6 +145,21 @@ public class LeaveController {
     @GetMapping
     public List<LeaveResponse> getByStatus(@RequestParam LeaveStatus status) {
         return leaveService.getByStatus(status);
+    }
+
+    /**
+     * Paid leave entered as monthly totals in an attendance summary, which has a
+     * month but no dates - kept apart from the dated requests above so a client
+     * that draws leave by date never has to guess the days. {@code userId} for one
+     * employee's history; a date range for the calendar.
+     */
+    @PreAuthorize("@authz.can('LEAVE_READ')")
+    @GetMapping("/monthly-summary")
+    public List<SummaryLeaveResponse> getMonthlySummaryLeave(
+            @RequestParam(required = false) String userId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fromDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate toDate) {
+        return summaryUploadService.leave(userId, fromDate, toDate);
     }
 
     @PreAuthorize("@authz.can('LEAVE_READ')")

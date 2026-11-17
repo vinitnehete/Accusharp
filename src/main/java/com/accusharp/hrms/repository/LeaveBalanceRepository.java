@@ -13,7 +13,7 @@ public interface LeaveBalanceRepository extends JpaRepository<LeaveBalance, Long
 
     Optional<LeaveBalance> findByUserIdAndLeaveYearAndLeaveType(String userId, int leaveYear, LeaveType leaveType);
 
-    List<LeaveBalance> findAllByLeaveYear(int leaveYear);
+    List<LeaveBalance> findAllByUserIdInAndLeaveYear(Collection<String> userIds, int leaveYear);
 
     /** Whether any of these employees has used leave - see {@code LeaveSettingsService}. */
     boolean existsByUserIdInAndUsedGreaterThan(Collection<String> userIds, BigDecimal used);

@@ -27,8 +27,6 @@ public interface PayrollRepository extends JpaRepository<Payroll, Long> {
 
     List<Payroll> findAllByEmployeeIdOrderByYearDescMonthDesc(String employeeId);
 
-    List<Payroll> findAllByMonthAndYearAndStatus(Integer month, Integer year, PayrollStatus status);
-
     /**
      * Every generated period for a batch of employees, newest first - for the
      * reports that span runs rather than sitting inside one: the arrears

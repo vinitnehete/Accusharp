@@ -298,9 +298,13 @@ public class ShiftSchedulingService {
                         .map(Employee::getUserId)
                         .collect(Collectors.toSet());
 
-        List<ShiftSchedule> affected = shiftScheduleRepository
-                .findAllByShiftDateBetween(month.atDay(1), month.atEndOfMonth()).stream()
-                .filter(schedule -> scopedUserIds == null || scopedUserIds.contains(schedule.getUserId()))
+        // Asked for by employee when there is a company: the roster of every
+        // other company on the platform is not read to find this one's.
+        List<ShiftSchedule> inMonth = scopedUserIds == null
+                ? shiftScheduleRepository.findAllByShiftDateBetween(month.atDay(1), month.atEndOfMonth())
+                : shiftScheduleRepository.findAllByUserIdInAndShiftDateBetween(
+                        List.copyOf(scopedUserIds), month.atDay(1), month.atEndOfMonth());
+        List<ShiftSchedule> affected = inMonth.stream()
                 .filter(schedule -> holidays.contains(schedule.getShiftDate()))
                 .filter(schedule -> !schedule.isWeekOff())
                 .peek(schedule -> schedule.setWeekOff(true))

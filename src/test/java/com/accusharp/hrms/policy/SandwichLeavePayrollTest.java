@@ -4,6 +4,7 @@ import com.accusharp.hrms.dto.AttendanceGenerationRequest;
 import com.accusharp.hrms.dto.LeaveDecisionRequest;
 import com.accusharp.hrms.dto.LeaveRequestPayload;
 import com.accusharp.hrms.dto.PayrollRequest;
+import com.accusharp.hrms.entity.AttendancePolicyOutcome;
 import com.accusharp.hrms.entity.AttendancePolicyRule;
 import com.accusharp.hrms.entity.Company;
 import com.accusharp.hrms.entity.DeviceLog;
@@ -267,6 +268,39 @@ class SandwichLeavePayrollTest {
         // 23 attended plus the holiday (see DayWiseHolidayPayTest).
         assertThat(payroll.getPresentDays()).isEqualByComparingTo("23");
         assertThat(payroll.getPayableDays()).isEqualByComparingTo("23");
+    }
+
+    // ---- the company-wide resync a report runs ------------------------------------------
+
+    @Test
+    @DisplayName("leave approved after generation: the resync finds the sandwich, as the single rebuild does, and does not rewrite an unchanged outcome")
+    void resyncReachesTheSameSandwichAnswer() {
+        switchRuleOn(true);
+        Employee worker = saveEmployee(WORKER, Role.EMPLOYEE, EmployeeStatus.PERMANENT);
+        roster(worker, NO_WEEKLY_OFF);
+        workEveryWorkingDayExcept(Set.of(14, 15, 16), NO_WEEKLY_OFF);
+        generateAttendance();
+        applyAndApproveLeave(AUG.atDay(14), AUG.atDay(14));
+        applyAndApproveLeave(AUG.atDay(16), AUG.atDay(16));
+
+        attendanceService.syncSummaries(AUG, List.of(worker));
+
+        var single = attendanceService.getMonthlyAttendance(WORKER, AUG);
+        assertThat(single.sandwich().holidays()).containsExactly(AUG.atDay(15));
+        assertThat(single.sandwich().leaveDates()).containsExactly(AUG.atDay(14), AUG.atDay(16));
+        // The holiday and the two leave days beside it: three days unpaid.
+        assertThat(summary().getLopDays()).isEqualByComparingTo("3").isEqualByComparingTo(single.lopDays());
+        assertThat(summary().getPolicyLopDays()).isEqualByComparingTo(single.policyLopDays());
+        assertThat(summary().getSandwichHolidayDays()).isEqualByComparingTo("1");
+        assertThat(summary().getLeaveDays()).isEqualByComparingTo(single.leaveDays());
+        List<AttendancePolicyOutcome> outcomes = policyOutcomeRepository.findAll();
+        assertThat(outcomes).hasSize(1);
+        assertThat(outcomes.get(0).getLopDays()).isEqualByComparingTo("3");
+
+        // Nothing changed since: the stored outcome row is kept, not replaced.
+        attendanceService.syncSummaries(AUG, List.of(worker));
+        assertThat(policyOutcomeRepository.findAll()).extracting(AttendancePolicyOutcome::getId)
+                .containsExactly(outcomes.get(0).getId());
     }
 
     // ---- helpers ------------------------------------------------------------------------

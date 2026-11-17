@@ -479,6 +479,20 @@ that had no shift behind them - separately from the total, and
 period. A non-zero count on either means the roster, not the attendance, is
 what needs fixing.
 
+### One employee at a time
+
+`AttendanceService.generate` is not one transaction. Who the run covers and whether the
+caller may run it are settled first; then each employee is generated, rolled up into the
+monthly summary and committed in a transaction of their own
+(`PROPAGATION_REQUIRES_NEW`). An employee that fails takes back only their own rows and
+is returned in `failures` (`userId`, `employeeName`, `reason`); the run carries on and the
+response is still 200. `employeesProcessed` counts the successes.
+
+The `reason` is the message of a business rule (`BusinessRuleException`,
+`NotFoundException`, `ConflictException`). Any other error is logged with its stack trace
+(`attendance.generate.failed`) and the user is told only that nothing was saved for that
+employee. Test: `AttendanceGenerationPerEmployeeTest`.
+
 `overwriteManual: true` discards corrections deliberately. There is no way to do
 it by accident.
 
@@ -1011,6 +1025,69 @@ covered by `AttendancePolicyEngineTest.noRulesConfiguredChangesNothing`, and by
 every other test in the suite, all of which are unconfigured companies.
 
 ---
+
+## 11a. A month given as totals instead of days
+
+`AttendanceSummaryUpload` (table `attendance_summary_upload`) is a second source of a
+month's attendance: present, absent, CL, SL and EL days, and `totalHours` for a
+per-attended-day type. It exists for musters kept by hand. Usage, CSV header and worked pay
+examples are in README.md, "Attendance kept by hand".
+
+How it fits the engine:
+
+- **One source per employee-month.** `AttendanceSummaryUploadService.upload` refuses a month
+  that has `emp_daily_attendance` rows; `AttendanceService.generate` filters out employees
+  that have an uploaded row and returns them in `employeesWithUploadedSummary`.
+- **Payroll** (`PayrollService.build`) asks for the uploaded row first and turns it into a
+  `MonthlyAttendanceSummary` with `toSummary(upload, employee)`: working days = the days of
+  the month the employee was on the books, less their weekly offs (`Employee.isWeekOffOn`)
+  and the mandatory holidays - or the days the row accounts for, if that is more; absent
+  days = working days - present - leave; LOP = the absent days; leave = CL + SL + EL, hours as given, overtime hours as given
+  (monthly-salary, overtime-eligible employees only - a per-attended-day type's overtime is
+  derived from `totalHours` by payroll), everything measured (late marks, policy LOP,
+  sandwich) zero. From there the calculation is the one every month uses.
+  No policy rule is replayed on an uploaded month - there are no days to replay.
+- **Paid holidays of a per-attended-day type** cannot be read from stored days, so
+  `PayrollService.calendarHolidayDays` reads the company's mandatory holidays inside the
+  employed window, leaving out any on the employee's configured weekly off - the days
+  generated attendance would have flagged "holiday, not week off". They are then paid
+  exactly as on a generated month (next point).
+
+### How a day-wise holiday is paid (both sources, from 17 November 2026)
+
+For an overtime-eligible employee whose type pays leave as overtime
+(`paidLeaveEarnsOvertime`, the DAY_WISE default), each mandatory holiday is **one standard
+day's hours in overtime**, and payable days stay at the days attended - the same way their
+paid leave is paid. It takes no slot of the 26-day base. Anyone else - not
+overtime-eligible, or a type that does not pay leave as overtime - gets the holiday as one
+more payable day, as before. `Payroll.holidaysPaidAsOvertime` records which way a run
+went; the day-wise audit report reads it, so its day table still adds up to the run.
+Tests: `DayWiseHolidayPayTest`.
+- **The cached `emp_monthly_attendance_summary` row** is written at upload and deleted at
+  removal, so the attendance reports list hand-kept employees too. The report resync skips
+  them (it only rebuilds employees that have stored days).
+- **Lock.** Payroll sets `locked` on the row instead of locking days;
+  `AttendanceService.unlockMonth` clears it. A locked row cannot be replaced or removed.
+- **Leave balance.** The row's leave is settled against `leave_balance` by difference
+  (`LeaveBalanceService.consume` / `restore`). No `leave_request` rows are created - the
+  row has no dates. They are listed instead by `GET /api/leaves/monthly-summary`
+  (`AttendanceSummaryUploadService.leave`), which the web app's My Leaves and leave
+  calendar show as undated, month-level entries. Creating dated `leave_request` rows was
+  rejected on purpose: the days are unknown, and approved leave requests feed attendance
+  generation and the sandwich rule in neighbouring months.
+- **The employee's month view** (`getMonthlyAttendance`) shows the uploaded totals with an
+  empty day list.
+- Unlike the older attendance tables this one carries `company_id` and `employee_id`.
+
+**The rule that holds it together: an uploaded month pays exactly what the same month
+would pay if it were generated.** `UploadedSummaryMatchesGeneratedTest` works one October
+both ways - Sundays off, a mandatory holiday, three days of sick leave, 23 days worked - for
+a day-wise and for a permanent employee, and compares every figure of the two payrolls.
+If you change how generated attendance is paid, that test tells you the uploaded path has
+to follow.
+
+Tests: `AttendanceSummaryUploadTest`, `AttendanceSummaryUploadHttpTest`,
+`UploadedSummaryMatchesGeneratedTest`.
 
 ## 12. Invariants
 

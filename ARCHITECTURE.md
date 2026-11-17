@@ -1082,9 +1082,47 @@ is the summary.
 - **`month` and `year` are quoted** in the payroll and summary tables - they are
   reserved words on several databases. Backtick quoting renders as the target
   dialect's own quoting, so PostgreSQL receives valid quoted identifiers.
+- **Hibernate tuning lives in `config/JpaPerformanceConfig`, not in
+  `application.properties`.** Lazy links load in groups of 100
+  (`default_batch_fetch_size`) and writes go in JDBC batches of 50. It is a bean
+  because the test suite has its own `application.properties`, and
+  `QueryCountPerformanceTest` must run under the same settings as production. That
+  test pins the statement count of the employee list (3 for 20 employees in 20
+  departments, 20 designations and a 20-deep supervisor chain; it was 41) and of a
+  company-wide summary resync (6 for 20 employees; it was 180).
+  If you add a lazy link to a list response and the count jumps, that test fails.
+- **The summary resync is batched, and still always fresh.** A monthly summary depends on
+  the stored days, on approved leave and on the policy rules, and nothing rebuilds it when
+  a leave is approved - so every attendance report resyncs first
+  (`AttendanceService.syncSummaries`). That resync reads the days, the leave, the policy
+  rows, the stored summaries and the stored policy outcomes for the whole population in
+  one statement each (`MonthInputs`), computes each employee in memory with the same
+  `aggregate` the single-employee path uses, and writes only a summary or an outcome row
+  whose content changed. Six statements for any head count; it was nine per employee. The
+  days and leave are read ten days past each end of the month because the sandwich rule
+  looks there (`SandwichLeaveEvaluator.LOOK_AROUND_DAYS`). `rebuildSummary` for one
+  employee (generation, correction, payroll) goes through the same code with inputs read
+  for that employee alone.
+- **Custom-role permissions are remembered for one request only.**
+  `AuthorizationService.customRoleCodes` keeps them in a request attribute, because one
+  request asks several times (controller gate, data scope, pay visibility, each row of a
+  list). Nothing is kept between requests. `CustomRoleService` calls
+  `forgetCustomRoleCodes()` whenever it changes a role or who holds it. Outside a web
+  request nothing is remembered.
+- **A list never resolves per row what it can load once.** Leave lists start from
+  `EmployeeService.getReachableByUserId()` (one read), ask for those people's rows (one
+  read), and resolve each row's approval flow from the company's work policies loaded
+  once up to the latest leave in the list. `RequestQueryCountHttpTest` pins this.
 - **Salary slips are HTML, not PDF.** The print view is self-contained HTML that
   any browser can print or save as PDF, which avoids a server-side PDF
   dependency. A true PDF/Excel renderer and email delivery remain open.
+- **The printed slip is a Thymeleaf template** (`templates/salary-slip.html`), filled by
+  `SalarySlipService.renderHtml`. Thymeleaf is used as a template engine only: there are
+  no server-rendered pages and no controller returns a view name. The template uses
+  `th:text` throughout, so every value is escaped, and it carries the company's logo as a
+  `data:` URL - no scripts and nothing fetched from elsewhere, because the slip is opened
+  inside the web app and inherits its content security policy. A new printed document
+  (a register, a letter) should be another template beside it, not HTML built in Java.
 
 ## Not implemented
 

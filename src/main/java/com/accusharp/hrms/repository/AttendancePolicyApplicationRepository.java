@@ -4,6 +4,7 @@ import com.accusharp.hrms.entity.AttendancePolicyApplication;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 
 public interface AttendancePolicyApplicationRepository
@@ -11,6 +12,10 @@ public interface AttendancePolicyApplicationRepository
 
     List<AttendancePolicyApplication> findAllByUserIdAndAttendanceDateBetweenOrderByAttendanceDateAsc(
             String userId, LocalDate fromDate, LocalDate toDate);
+
+    /** Many employees' rows in one read - the batched summary rebuild. */
+    List<AttendancePolicyApplication> findAllByUserIdInAndAttendanceDateBetween(
+            Collection<String> userIds, LocalDate fromDate, LocalDate toDate);
 
     List<AttendancePolicyApplication> findAllByUserIdAndAttendanceDate(String userId, LocalDate date);
 
