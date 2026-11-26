@@ -868,6 +868,16 @@ public class EmployeeService {
         return employee;
     }
 
+    /**
+     * One of the company's own employees the caller may change - the company check,
+     * not a contractor's worker, not the caller's own record, not the admin's unless
+     * the caller is the admin. For services outside this one that edit an employee.
+     */
+    @Transactional(readOnly = true)
+    public Employee getEntityForChange(Long id) {
+        return getEditableEmployeeById(id);
+    }
+
     /** {@link #getCompanyEmployeeById} for a write - see {@link #assertMayChange}. */
     private Employee getEditableEmployeeById(Long id) {
         Employee employee = getCompanyEmployeeById(id);
@@ -1097,6 +1107,47 @@ public class EmployeeService {
                 .ifPresent(principal -> {
                     throw new AccessDeniedException("Not on your own record - the admin does this");
                 });
+    }
+
+    /**
+     * The staff on the books at some point of {@code month}: everyone active, plus
+     * those who left during or after it ({@code relievingDate} on or after its first
+     * day). This is who a whole-company attendance or payroll run for a month covers,
+     * so a leaver's final month is generated with everyone else - paid up to the last
+     * working day by payroll's employed window - and the month after they are in
+     * nothing.
+     */
+    @Transactional(readOnly = true)
+    public List<Employee> getEntitiesOnBooksIn(YearMonth month) {
+        LocalDate first = month.atDay(1);
+        return getAllEntities().stream()
+                .filter(employee -> employee.getRecordStatus() == RecordStatus.ACTIVE
+                        || (employee.getRelievingDate() != null && !employee.getRelievingDate().isBefore(first)))
+                .toList();
+    }
+
+    /** {@link #getEntitiesOnBooksIn} without the caller's own record - whose payroll the caller may run. */
+    @Transactional(readOnly = true)
+    public List<Employee> getEntitiesOnBooksInExceptCaller(YearMonth month) {
+        List<Employee> onBooks = getEntitiesOnBooksIn(month);
+        return tenantContext.currentPrincipal()
+                .filter(principal -> principal.getType() == PrincipalType.EMPLOYEE)
+                .map(principal -> onBooks.stream()
+                        .filter(employee -> !principal.getUsername().equals(employee.getUserId())).toList())
+                .orElse(onBooks);
+    }
+
+    /** {@link #getEntitiesOnBooksIn} narrowed to the employees the caller manages - see {@link #assertManages}. */
+    @Transactional(readOnly = true)
+    public List<Employee> getManagedEntitiesOnBooksIn(YearMonth month) {
+        List<Employee> onBooks = getEntitiesOnBooksIn(month);
+        return tenantContext.currentPrincipal()
+                .filter(principal -> principal.getType() == PrincipalType.EMPLOYEE)
+                .map(principal -> {
+                    DataScope scope = scopeOf(principal);
+                    return onBooks.stream().filter(employee -> manages(principal, scope, employee)).toList();
+                })
+                .orElse(onBooks);
     }
 
     /** {@link #getActiveEntities()} without the caller's own record - whose payroll the caller may run. */

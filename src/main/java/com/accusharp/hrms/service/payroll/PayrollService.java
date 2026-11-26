@@ -185,7 +185,8 @@ public class PayrollService {
      */
     @Transactional(readOnly = true)
     public List<String> pendingGenerationEmployeeIds(int month, int year) {
-        List<Employee> employees = employeeService.getActiveEntitiesExceptCaller();
+        // Everyone on the books that month, leavers included - their final month is paid.
+        List<Employee> employees = employeeService.getEntitiesOnBooksInExceptCaller(YearMonth.of(year, month));
 
         // One IN-clause query for "who's already generated this period" instead
         // of one findBy... per employee.

@@ -108,6 +108,16 @@ class SalarySlipPrintTest {
     }
 
     @Test
+    @DisplayName("the slip names the days pay was measured against: the month's 30 for a monthly salary")
+    void theSlipShowsThePayBase() {
+        var slip = salarySlipService.getSlip("SLIP-E1", 9, 2026);
+
+        assertThat(slip.attendance().payBaseDays()).isEqualTo(30);
+        assertThat(slip.attendance().workingDays()).isEqualTo(26);
+        assertThat(salarySlipService.renderHtml("SLIP-E1", 9, 2026)).contains("Pay Base Days");
+    }
+
+    @Test
     @DisplayName("without a logo: no image, and the slip is otherwise the same")
     void noLogoNoImage() {
         String html = salarySlipService.renderHtml("SLIP-E1", 9, 2026);

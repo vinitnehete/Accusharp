@@ -1475,6 +1475,17 @@ These rows decide pay, like a corrected attendance day does. A row is frozen onc
 has been generated from it and can only be reopened with `ATTENDANCE_UNLOCK`.
 Tests: `AttendanceSummaryUploadHttpTest` (403, 404 other company, 404 own month, CSV).
 
+## Resignation (Phase 24, 17 November 2026)
+
+`POST /api/employees/{id}/resign` and `DELETE /api/employees/{id}/resignation`, both
+`EMPLOYEE_DELETE`, resolved through `EmployeeService.getEntityForChange` (company check -
+404; not your own record and not the admin's - 403; not a contractor's worker - 404). The
+admin account cannot resign. When a resignation takes effect the record becomes INACTIVE,
+`accountEnabled` false and every refresh token is revoked in one step - the gap Fable-Finding
+S-06 describes is closed for this path (setting `recordStatus` through `PUT` still is not).
+Audit: `EMPLOYEE_RESIGN`, `EMPLOYEE_RESIGNATION_WITHDRAW`, `EMPLOYEE_RESIGNATION_EFFECTIVE`.
+Tests: `ResignationHttpTest`, `ResignationTest`.
+
 ## Not yet built (next phases)
 
 - Platform-owner company onboarding flow beyond raw CRUD.

@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -82,4 +83,8 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long> {
 
     /** How many employees are on an employment type - the delete guard. */
     long countByEmploymentTypeId(Long employmentTypeId);
+
+    /** Resignations whose last working day has passed but which have not taken effect yet. */
+    List<Employee> findBySeparationTypeIsNotNullAndRecordStatusAndRelievingDateBefore(
+            RecordStatus recordStatus, LocalDate date);
 }

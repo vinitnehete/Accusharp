@@ -3,6 +3,7 @@ package com.accusharp.hrms.service.payroll;
 import com.accusharp.hrms.dto.SalarySlipResponse;
 import com.accusharp.hrms.entity.Employee;
 import com.accusharp.hrms.entity.Payroll;
+import com.accusharp.hrms.enums.PayrollMode;
 import com.accusharp.hrms.repository.CompanyLogoRepository;
 import com.accusharp.hrms.service.EmployeeService;
 import com.accusharp.hrms.util.AmountInWords;
@@ -75,7 +76,7 @@ public class SalarySlipService {
         addLine(deductions, "Canteen", payroll.getCanteen());
 
         SalarySlipResponse.AttendanceSummary attendance = new SalarySlipResponse.AttendanceSummary(
-                payroll.getDaysInMonth(), payroll.getWorkingDays(), payroll.getPresentDays(),
+                payroll.getDaysInMonth(), payBaseDays(payroll), payroll.getWorkingDays(), payroll.getPresentDays(),
                 payroll.getPaidLeaveDays(), payroll.getLopDays(), payroll.getPayableDays(),
                 payroll.getTotalHours(), payroll.getOvertimeHours());
 
@@ -161,6 +162,7 @@ public class SalarySlipService {
                 new Row("Designation", orDash(slip.designationName()))));
         context.setVariable("attendance", List.of(
                 new Row("Days in Month", String.valueOf(a.daysInMonth())),
+                new Row("Pay Base Days", String.valueOf(a.payBaseDays())),
                 new Row("Working Days", String.valueOf(a.workingDays())),
                 new Row("Present Days", String.valueOf(a.presentDays())),
                 new Row("Paid Leave Days", String.valueOf(a.paidLeaveDays())),
@@ -216,6 +218,17 @@ public class SalarySlipService {
     }
 
     // ---- helpers -----------------------------------------------------------
+
+    /**
+     * What this payroll measured payable days against, as PayrollService.build
+     * chose it: the per-attended-day base it stored, or the days of the month
+     * (a fixed-monthly run is paid on the month even for a day-wise type).
+     */
+    private static int payBaseDays(Payroll payroll) {
+        boolean perDayBase = payroll.getPayableDaysCap() != null && payroll.wasPaidPerAttendedDay()
+                && payroll.getPayrollMode() != PayrollMode.FIXED_MONTHLY;
+        return perDayBase ? payroll.getPayableDaysCap() : payroll.getDaysInMonth();
+    }
 
     private void addLine(List<SalarySlipResponse.Line> lines, String label, BigDecimal amount) {
         if (amount != null && amount.signum() != 0) {

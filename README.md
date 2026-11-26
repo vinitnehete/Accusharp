@@ -665,6 +665,29 @@ change only affects attendance generated or regenerated afterward - see
 
 ---
 
+### Resignation
+
+`POST /api/employees/{id}/resign` with `{"lastWorkingDay": "2026-12-15", "reason": "Moving to Pune"}`
+(permission `EMPLOYEE_DELETE`; never your own record, never the admin account; another
+company's employee is 404). The web app's Employees list has a **Resign** button where
+Deactivate used to be.
+
+- **On notice.** With a last working day today or ahead, the employee stays `ACTIVE`: works,
+  signs in, applies for leave and is paid as usual. The record shows `separationType:
+  RESIGNED` and `relievingDate`. `DELETE /api/employees/{id}/resignation` withdraws it.
+- **Takes effect the day after the last working day** - nightly at 00:15 and at start-up
+  (`ResignationScheduler`), or at once when the day is already past:
+  - `recordStatus: INACTIVE`, login disabled, every session revoked;
+  - their team moves to their own supervisor (no supervisor, if they had none - the team's
+    leave then goes to HR), and leave requests waiting for them to endorse move with it;
+  - their own leave after the last working day is cancelled (approved leave gives its days
+    back), and their roster after that day is removed.
+- **Records stay.** They remain in the directory (filter "Resigned"), reports and history.
+- **Final month.** "Generate for everyone" - attendance and payroll - covers everyone on the
+  books that month, so the month they leave is generated with the others and paid up to the
+  last working day. From the next month they are in nothing.
+- A resignation cannot be withdrawn after it has taken effect. Rejoining is not built.
+
 ## 6. Check attendance
 
 Do this before payroll every month. It is where you catch problems while they
@@ -841,6 +864,10 @@ Only `userId` and `presentDays` are required; an empty day count is zero. Templa
   employee record; Sunday when none is set) and less the mandatory holidays on the Holidays
   screen. This is worked out again when payroll runs, so a holiday added after the upload
   counts. Someone who worked on a weekly off simply has no absent days.
+- Each stored row also returns `payBaseDays` - what pay is measured against: 26 (the
+  day-wise base) for a day-wise employee, the days of the month for a monthly salary. It is
+  for display; absent days are always worked out from `workingDays`, and so are paid leave
+  and earned leave. The salary slip carries the same `payBaseDays` ("Payable days 28 / 30").
 - `daysInMonth` is optional and only checked: it must be the real length of the month, which
   catches a sheet filled in for another month. An `absentDays` column in an older file is
   ignored.

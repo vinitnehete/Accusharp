@@ -4,6 +4,7 @@ import com.accusharp.hrms.enums.EmployeeStatus;
 import com.accusharp.hrms.enums.Gender;
 import com.accusharp.hrms.enums.RecordStatus;
 import com.accusharp.hrms.enums.Role;
+import com.accusharp.hrms.enums.SeparationType;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
@@ -69,7 +70,12 @@ public record EmployeeResponse(
         boolean autoRostersDefaultShift,
         /** Does not punch the biometric device; attendance is read from the roster. */
         boolean attendanceExempt,
-        boolean salaryStructureOverridden
+        boolean salaryStructureOverridden,
+        /** Last working day, when a resignation is recorded. */
+        LocalDate relievingDate,
+        /** RESIGNED once a resignation is recorded; with recordStatus ACTIVE they are on notice. */
+        SeparationType separationType,
+        String separationReason
 ) {
 
     /** The same record without salary, bank or statutory numbers - for a viewer who may not see pay. */
@@ -78,6 +84,7 @@ public record EmployeeResponse(
                 designationName, categoryName, employmentTypeId, employmentTypeName, supervisorUserId,
                 supervisorName, joiningDate, dateOfBirth, gender, status, recordStatus, role, email, phone,
                 null, null, null, null, null, null, null, null, null, null, null, null, null,
-                overtimeEligible, weekOffDays, autoRostersDefaultShift, attendanceExempt, salaryStructureOverridden);
+                overtimeEligible, weekOffDays, autoRostersDefaultShift, attendanceExempt, salaryStructureOverridden,
+                relievingDate, separationType, separationReason);
     }
 }

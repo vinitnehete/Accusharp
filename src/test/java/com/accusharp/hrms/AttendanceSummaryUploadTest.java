@@ -29,6 +29,7 @@ import com.accusharp.hrms.service.attendance.AttendanceService;
 import com.accusharp.hrms.service.attendance.AttendanceSummaryUploadService;
 import com.accusharp.hrms.service.calculation.SalaryCalculationService;
 import com.accusharp.hrms.service.payroll.PayrollService;
+import com.accusharp.hrms.service.payroll.SalarySlipService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -77,6 +78,7 @@ class AttendanceSummaryUploadTest {
     @Autowired private AttendanceSummaryUploadService uploadService;
     @Autowired private AttendanceService attendanceService;
     @Autowired private PayrollService payrollService;
+    @Autowired private SalarySlipService salarySlipService;
 
     @BeforeEach
     void setUp() {
@@ -111,6 +113,8 @@ class AttendanceSummaryUploadTest {
         assertThat(stored.daysInMonth()).isEqualTo(30);
         assertThat(stored.workingDays()).isEqualTo(26);
         assertThat(stored.absentDays()).isEqualByComparingTo("2");
+        // What pay is measured against: a monthly salary, the days of the month.
+        assertThat(stored.payBaseDays()).isEqualTo(30);
 
         assertThat(stored.userId()).isEqualTo(STAFF);
         assertThat(stored.locked()).isFalse();
@@ -197,7 +201,8 @@ class AttendanceSummaryUploadTest {
     @Test
     @DisplayName("day-wise: present 20 with 170 hours - paid 20 days and 10 hours of overtime")
     void dayWiseWorkersArePaidFromDaysAndHours() {
-        uploadService.upload(workerRow("20", "170"));
+        // A day-wise worker is paid against the 26-day base.
+        assertThat(uploadService.upload(workerRow("20", "170")).payBaseDays()).isEqualTo(26);
 
         Payroll payroll = payrollService.generate(payrollRequest(WORKER));
 
@@ -210,6 +215,8 @@ class AttendanceSummaryUploadTest {
         // basicDA 10,400 x 20 / 26 = 8,000.
         assertThat(payroll.getEarnBasicDA()).isEqualByComparingTo("8000.00");
         assertThat(payroll.getLopDays()).isEqualByComparingTo("0");
+        // The slip reads "20 / 26", not "20 / 26 working days of the calendar".
+        assertThat(salarySlipService.getSlip(WORKER, 9, 2026).attendance().payBaseDays()).isEqualTo(26);
     }
 
     @Test

@@ -49,7 +49,10 @@ public class EmployeeMapper {
                 employee.getWeekOffDays(),
                 employee.autoRostersDefaultShift(),
                 employee.isAttendanceExempt(),
-                employee.isSalaryStructureOverridden());
+                employee.isSalaryStructureOverridden(),
+                employee.getRelievingDate(),
+                employee.getSeparationType(),
+                employee.getSeparationReason());
     }
 
     public List<EmployeeResponse> toResponses(List<Employee> employees) {

@@ -48,6 +48,14 @@ public record SalarySlipResponse(
 
     public record AttendanceSummary(
             int daysInMonth,
+            /**
+             * The days pay was measured against - the payable days are out of
+             * this: the fixed monthly base (26 by default) for a day-wise run,
+             * the days of the month for everyone else. Display only, read from
+             * what the payroll stored.
+             */
+            int payBaseDays,
+            /** Days the employee was expected to work: the month less weekly offs and holidays. */
             int workingDays,
             BigDecimal presentDays,
             BigDecimal paidLeaveDays,

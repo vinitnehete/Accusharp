@@ -32,5 +32,7 @@ public interface ShiftScheduleRepository extends JpaRepository<ShiftSchedule, Lo
 
     long countByShiftId(Long shiftId);
 
+    void deleteByUserIdAndShiftDateAfter(String userId, LocalDate date);
+
     void deleteByUserIdAndShiftDateBetween(String userId, LocalDate fromDate, LocalDate toDate);
 }

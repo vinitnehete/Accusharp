@@ -4,6 +4,7 @@ import com.accusharp.hrms.dto.BulkImportResult;
 import com.accusharp.hrms.dto.EmployeeCreationResponse;
 import com.accusharp.hrms.dto.EmployeeRequest;
 import com.accusharp.hrms.dto.EmployeeResponse;
+import com.accusharp.hrms.dto.ResignationRequest;
 import com.accusharp.hrms.dto.SalaryRevisionRequest;
 import com.accusharp.hrms.util.SalaryStructureCsvParser;
 import com.accusharp.hrms.dto.SalaryStructurePreview;
@@ -18,6 +19,7 @@ import com.accusharp.hrms.entity.SalaryStructureRevision;
 import com.accusharp.hrms.enums.PrincipalType;
 import com.accusharp.hrms.security.UserPrincipal;
 import com.accusharp.hrms.service.EmployeeService;
+import com.accusharp.hrms.service.ResignationService;
 import com.accusharp.hrms.util.EmployeeCredentialsCsvWriter;
 import com.accusharp.hrms.util.EmployeeCsvParser;
 import com.accusharp.hrms.util.ParsedCsvRow;
@@ -46,6 +48,7 @@ import java.util.stream.Collectors;
 public class EmployeeController {
 
     private final EmployeeService employeeService;
+    private final ResignationService resignationService;
     private final Validator validator;
 
     @PreAuthorize("@authz.can('EMPLOYEE_CREATE')")
@@ -379,6 +382,23 @@ public class EmployeeController {
     public EmployeeResponse assignSupervisor(@PathVariable String userId,
                                              @RequestParam(required = false) String supervisorUserId) {
         return employeeService.assignSupervisor(userId, supervisorUserId);
+    }
+
+    /**
+     * Records a resignation: the last working day (past, today or ahead) and a reason.
+     * It takes effect the day after - see {@link ResignationService}.
+     */
+    @PreAuthorize("@authz.can('EMPLOYEE_DELETE')")
+    @PostMapping("/{id}/resign")
+    public EmployeeResponse resign(@PathVariable Long id, @Valid @RequestBody ResignationRequest request) {
+        return resignationService.resign(id, request);
+    }
+
+    /** Withdraws a resignation before it has taken effect. */
+    @PreAuthorize("@authz.can('EMPLOYEE_DELETE')")
+    @DeleteMapping("/{id}/resignation")
+    public EmployeeResponse withdrawResignation(@PathVariable Long id) {
+        return resignationService.withdrawResignation(id);
     }
 
     @PreAuthorize("@authz.can('EMPLOYEE_DELETE')")

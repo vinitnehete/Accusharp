@@ -152,7 +152,7 @@ public class AttendanceService {
         List<String> uploaded = new ArrayList<>();
         List<GenerationTarget> targets = inTransaction(true, () -> {
             assertActorCan(request.getGeneratedBy(), PermissionCode.ATTENDANCE_GENERATE, "Generating attendance");
-            List<Employee> tracked = tracked(resolveEmployees(request.getUserIds()), month);
+            List<Employee> tracked = tracked(resolveEmployees(request.getUserIds(), month), month);
             // A month given as an uploaded summary is not also generated from punches.
             uploaded.addAll(summaryUploadService.userIdsWithSummary(
                     tracked.stream().map(Employee::getUserId).toList(), month));
@@ -1842,9 +1842,10 @@ public class AttendanceService {
      * punches nothing and is rostered nothing, so generating a month of absences
      * for them would be noise on every report and a deduction nobody meant.
      */
-    private List<Employee> resolveEmployees(List<String> userIds) {
+    private List<Employee> resolveEmployees(List<String> userIds, YearMonth month) {
         if (userIds == null || userIds.isEmpty()) {
-            return employeeService.getActiveManagedEntities();
+            // Everyone on the books that month - a leaver's final month included.
+            return employeeService.getManagedEntitiesOnBooksIn(month);
         }
         return userIds.stream().map(userId -> {
             Employee employee = employeeService.getEntityByUserId(userId);

@@ -20,6 +20,7 @@ import com.accusharp.hrms.service.HolidayService;
 import com.accusharp.hrms.service.SalaryRuleService;
 import com.accusharp.hrms.service.leave.LeaveBalanceService;
 import com.accusharp.hrms.service.leave.LeaveYears;
+import com.accusharp.hrms.service.payroll.PayBehaviour;
 import com.accusharp.hrms.service.payroll.PayBehaviourResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -491,12 +492,28 @@ public class AttendanceSummaryUploadService {
         return value.setScale(HOUR_SCALE, RoundingMode.HALF_UP);
     }
 
+    /**
+     * What this employee's pay is measured against, for display: the type's
+     * per-attended-day base, or the days of the month. A fixed-monthly work
+     * policy is not looked at here - such a population keeps no attendance to
+     * upload.
+     */
+    private int payBaseDays(Employee employee, YearMonth month) {
+        if (employee == null) {
+            return month.lengthOfMonth();
+        }
+        PayBehaviour behaviour = payBehaviourResolver.resolve(employee,
+                salaryRuleService.getActiveRuleForCompany(employee.getCompany()));
+        return behaviour.isPaidPerAttendedDay() && behaviour.payableDaysCap() != null
+                ? behaviour.payableDaysCap() : month.lengthOfMonth();
+    }
+
     private AttendanceSummaryUploadResponse toResponse(AttendanceSummaryUpload upload, Employee employee,
                                                        Set<LocalDate> holidays) {
         YearMonth month = YearMonth.parse(upload.getMonth());
         return new AttendanceSummaryUploadResponse(upload.getUserId(),
                 employee == null ? null : employee.getEmployeeName(), month,
-                month.lengthOfMonth(), workingDays(upload, employee, holidays),
+                month.lengthOfMonth(), payBaseDays(employee, month), workingDays(upload, employee, holidays),
                 upload.getPresentDays(), absentDays(upload, employee, holidays), upload.getCasualLeaveDays(),
                 upload.getSickLeaveDays(), upload.getEarnedLeaveDays(), upload.getTotalHours(),
                 upload.getOvertimeHours(),

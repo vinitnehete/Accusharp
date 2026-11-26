@@ -10,6 +10,12 @@ public record AttendanceSummaryUploadResponse(
         String employeeName,
         YearMonth month,
         int daysInMonth,
+        /**
+         * The days this employee's pay is measured against - the 26-day base for
+         * a day-wise type, the days of the month for a monthly salary. Display
+         * only: absent days are worked out from {@code workingDays}.
+         */
+        int payBaseDays,
         /** Days the employee was expected to work: the month less weekly offs and mandatory holidays. */
         long workingDays,
         BigDecimal presentDays,

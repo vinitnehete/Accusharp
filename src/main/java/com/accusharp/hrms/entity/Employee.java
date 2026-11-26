@@ -4,6 +4,7 @@ import com.accusharp.hrms.enums.CompanyModule;
 import com.accusharp.hrms.enums.EmployeeStatus;
 import com.accusharp.hrms.enums.Gender;
 import com.accusharp.hrms.enums.RecordStatus;
+import com.accusharp.hrms.enums.SeparationType;
 import com.accusharp.hrms.enums.Role;
 import com.accusharp.hrms.security.EncryptedStringConverter;
 import jakarta.persistence.*;
@@ -168,6 +169,24 @@ public class Employee {
      */
     @Column(name = "relieving_date")
     private LocalDate relievingDate;
+
+    /**
+     * Why they are leaving - set with {@link #relievingDate} when a resignation is
+     * recorded. While it is set and the record is still ACTIVE they are on notice;
+     * the day after the last working day the record becomes INACTIVE.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "separation_type", length = 20)
+    private SeparationType separationType;
+
+    @Column(name = "separation_reason", length = 500)
+    private String separationReason;
+
+    @Column(name = "separation_recorded_at")
+    private Instant separationRecordedAt;
+
+    @Column(name = "separation_recorded_by", length = 50)
+    private String separationRecordedBy;
 
     @Column(name = "date_of_birth")
     private LocalDate dateOfBirth;
